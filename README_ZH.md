@@ -1,0 +1,128 @@
+# TailCtl
+
+**在已 Root 的 Android 手机上通过内核独立网卡 `tailscale0` 24 小时运行官方 `tailscaled`，与 Clash / FlClash / sing-box 等代理 VPN 和平共存 —— 配套约 53 KB 的 Google Material Design 3 原生控制台与完整双向 Taildrop。**
+
+[English](README.md) | [简体中文](README_ZH.md)
+
+---
+
+## 项目解决什么问题
+
+Android 系统同一时间只允许一个应用占用 `VpnService`。对于日常使用 Clash、FlClash、sing-box、v2rayNG 等代理软件的用户，开启官方 Tailscale App 会顶掉代理 VPN；而在 Mihomo 内核里嵌入 `tsnet` 又缺少原生 Taildrop 文件接收能力，换订阅时也容易漏配。
+
+**TailCtl** 在已 Root 的 `arm64` Android 设备上提供了一套干净的内核级组合方案：
+
+1. **Magisk / KernelSU / SukiSU / APatch 通用模块（`tailscale-daemon`）**
+   - 直接运行官方静态编译的 Linux `arm64` `tailscaled` / `tailscale`，创建真实内核网卡 `tailscale0`。
+   - 全部文件位于 `/data/adb/` 下，零 `/system` 分区挂载，对 SUSFS 等隐藏方案友好。
+   - 开机自动拉起（`service.sh`），并在后台自动运行 Taildrop 接收守护（文件自动落盘到 `/sdcard/Download/Taildrop`）。
+2. **TailCtl 原生控制台 App（约 53 KB，Material Design 3 / Material You）**
+   - 零第三方依赖，纯原生 Android SDK 编写，支持 Android 12+ 壁纸动态取色与深浅色自适应。
+   - 完全不碰系统 `VpnService`，通过 Root 访问 `tailscaled` 的 Unix Socket 完成全部控制。
+   - **设备页**：本机状态卡片、一键启停/重启守护进程、一键复制 IPv4/MagicDNS、Tailnet 节点列表（在线状态、P2P/DERP 链路、流量统计）与内置 `tailscale ping`。
+   - **传文件页 + 系统分享菜单**：支持在相册、文件管理器、聊天软件中直接点击 **「分享 → 通过 TailCtl 发送」** 传单文件、多文件或纯文本；支持查看、直接打开、转发或删除 `/sdcard/Download/Taildrop` 中的已收文件（无需授予「所有文件访问权限」）。
+   - **网络页**：Exit Node 出口节点一键切换、账号与授权链接管理（登录/登出）、一键 `tailscale netcheck` 诊断。
+   - **日志页**：实时查看/复制/清空 `tailscaled`、`taildrop`、`up` 日志，以及 `tailscale0`、`ip rule` 和进程状态。
+
+---
+
+## 与代理 VPN 和平共存的原理
+
+Linux 版 `tailscaled` 启动后会自动插入以下策略路由规则：
+- `5210` / `5230` / `5250`：针对带有自身 `fwmark 0x80000` 标记的出站包，依次查 `main`、`default`，最后 `unreachable`；
+- `5270`：所有流量查表 `52`（含 `100.64.0.0/10` 指向 `tailscale0`）。
+
+在 Android 上，`main` 和 `default` 路由表里没有默认网关（Android 由 `netd` 从优先级 `10000` 开始管理 Wi-Fi、蜂窝网和位于 `13000` 的 `VpnService`/`tun0`），导致 `tailscaled` 自己发出的控制与隧道包撞上 `5250 unreachable` 报错。
+
+模块中的 `start.sh` 用两条简洁的策略路由跳转规则解决了这个问题：
+
+```sh
+ip rule add pref 5200 fwmark 0x80000/0xff0000 goto 10000
+ip -6 rule add pref 5200 fwmark 0x80000/0xff0000 goto 10000
+```
+
+- `tailscaled` 自身的外网控制包和 WireGuard 加密包（`fwmark 0x80000`）在 `5200` 直接跳转至 `10000`，交由 Android 正常路由体系转发，切 Wi-Fi / 5G 或开关代理都能自动跟随，且完全不触发 `tailscaled` 的规则恢复冲突。
+- 手机普通 App 访问 `100.64.0.0/10` 和 `fd7a:115c:a1e0::/48` 时，会先命中 `5270 lookup 52` 走 `tailscale0`，优先级高于代理软件位于 `13000` 的 `tun0`。
+
+---
+
+## 快速开始
+
+### 环境要求
+- 已 Root 的 `arm64` 或 `x86_64`（`amd64`，含 WSA / Android-x86）Android 8.0+ 设备（支持 Magisk、KernelSU、SukiSU Ultra、APatch）。
+- 内核支持 `/dev/net/tun`（现代 Android 内核默认支持）。
+
+### 1. 刷入底层模块
+从 Releases 下载对应架构的 `tailscale-daemon-v*-arm64.zip`（或 x86_64 / WSA 用 `amd64.zip`，也可运行 `scripts/package-module.sh` / `.ps1` 自行打包），在 **Magisk / KernelSU / SukiSU / APatch** 中刷入并重启设备。
+
+### 2. 安装 TailCtl 并授予 Root
+1. 安装 `TailCtl.apk`。
+2. 在 Root 管理器中授予 `TailCtl` 超级用户权限（KernelSU / SukiSU 需在「超级用户」列表中手动开启）。
+3. 打开 **TailCtl**，点击登录授权链接并在浏览器中完成授权，即可上线使用。
+
+### 3. 推荐的代理软件共存规则（Clash / FlClash / Mihomo）
+虽然内核 `5270` 规则已经优先拦截了 Tailscale 内网段，在代理配置中同步排除网段并放行 MagicDNS 可以获得最干净的体验：
+
+```yaml
+tun:
+  route-exclude-address:
+    - 100.64.0.0/10
+    - fd7a:115c:a1e0::/48
+
+dns:
+  fake-ip-filter:
+    - "+.ts.net"
+  nameserver-policy:
+    "+.ts.net": [100.100.100.100]
+
+rules:
+  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+  - IP-CIDR6,fd7a:115c:a1e0::/48,DIRECT,no-resolve
+  - DOMAIN-SUFFIX,ts.net,DIRECT
+```
+
+---
+
+## 自定义配置
+
+首次刷入模块后会在手机生成 `/data/adb/tailscale/config.env`，按需修改后在 TailCtl 点击「重启」即可生效：
+
+```sh
+HOSTNAME=""                        # 留空沿用默认或 Tailscale 后台已设置的主机名
+PORT=41641                         # WireGuard UDP 监听端口
+TAILDROP_DIR="/sdcard/Download/Taildrop"
+TAILDROP_ENABLED=1                 # 1 开启自动接收 Taildrop，0 关闭
+ACCEPT_ROUTES=false
+ACCEPT_DNS=false
+ENABLE_SSH=false
+```
+
+---
+
+## 从源码构建
+
+项目零 Gradle、零第三方依赖，只需 JDK 17 与 Android SDK build-tools 即可秒级编译签名。
+
+### Linux / macOS
+```bash
+export ANDROID_HOME=/path/to/android-sdk
+./build.sh                        # 生成 dist/TailCtl.apk
+./scripts/package-module.sh       # 生成 dist/tailscale-daemon-vX.Y.Z-arm64.zip
+```
+
+### Windows (PowerShell)
+```powershell
+$env:ANDROID_HOME = "C:\path\to\android-sdk"
+pwsh -File build.ps1 -Install     # 编译 dist/TailCtl.apk 并通过 adb 安装
+pwsh -File scripts/package-module.ps1
+```
+
+---
+
+## 安全与隐私说明
+- TailCtl 仅在本地通过 `su` 操作 `/data/adb/modules/tailscale-daemon`，不收集任何数据，也不发起任何额外网络请求。
+- 所有传入 Shell 的文件路径均经过严格的 POSIX 单引号转义。
+- 打开已收文件通过内部未导出的 `TaildropFileProvider` 授予临时只读权限，无需申请宽泛的存储权限。
+
+## 开源协议
+[MIT License](LICENSE)

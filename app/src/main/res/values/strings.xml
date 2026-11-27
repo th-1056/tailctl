@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TailCtl</string>
+    <string name="share_label">通过 TailCtl 发送</string>
+</resources>

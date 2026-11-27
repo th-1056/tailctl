@@ -1,0 +1,57 @@
+name: Build & Release TailCtl
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      tailscale_version:
+        description: 'Optional Tailscale version (leave empty for latest stable)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Build TailCtl APK
+        run: |
+          chmod +x build.sh scripts/package-module.sh
+          ./build.sh
+
+      - name: Package Magisk/KernelSU Modules (arm64 & amd64)
+        run: |
+          ./scripts/package-module.sh "${{ github.event.inputs.tailscale_version }}" arm64
+          ./scripts/package-module.sh "${{ github.event.inputs.tailscale_version }}" amd64
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tailctl-release-assets
+          path: |
+            dist/TailCtl.apk
+            dist/tailscale-daemon-*.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/TailCtl.apk
+            dist/tailscale-daemon-*.zip

@@ -1,0 +1,9 @@
+# Build artifacts, local overrides, and signing keys
+build/
+dist/
+build.local.ps1
+*.keystore
+*.jks
+*.apk
+*.apk.idsig
+*.zip

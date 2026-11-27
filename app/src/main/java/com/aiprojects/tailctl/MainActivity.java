@@ -1,0 +1,1507 @@
+package com.aiprojects.tailctl;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.graphics.BlendMode;
+import android.graphics.BlendModeColorFilter;
+import android.graphics.PorterDuff;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Process;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * TailCtl - Google Material Design 3 (Material You) console for the rooted tailscaled module.
+ */
+public final class MainActivity extends Activity {
+
+    private static final int REQ_PICK_FILES = 1001;
+
+    private static final int TAB_NODES = 0;
+    private static final int TAB_DROP = 1;
+    private static final int TAB_NETWORK = 2;
+    private static final int TAB_LOGS = 3;
+
+    private final ExecutorService executor = Executors.newFixedThreadPool(2);
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    private ThemeTokens t;
+    private int currentTab = TAB_NODES;
+
+    // App state
+    private TailscaleModels.StatusSnapshot snapshot = new TailscaleModels.StatusSnapshot();
+    private List<TailscaleModels.ReceivedFile> receivedFiles = new ArrayList<>();
+    private final Map<String, String> pingCache = new HashMap<>();
+    private String selectedDropTarget = "";
+    private String netcheckOutput = "";
+    private String activeLogKey = "tailscaled";
+    private String activeLogText = "正在加载日志…";
+    private boolean busy = false;
+
+    // Top bar & chrome
+    private TextView topSubtitle;
+    private ImageView refreshIcon;
+    private ProgressBar topProgress;
+    private LinearLayout contentContainer;
+    private final View[] navPills = new View[4];
+    private final ImageView[] navIcons = new ImageView[4];
+    private final TextView[] navLabels = new TextView[4];
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        t = new ThemeTokens(this);
+        applySystemBars();
+        buildRootLayout();
+        selectTab(TAB_NODES);
+        refreshAll(true);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!busy) {
+            refreshAll(false);
+        }
+    }
+
+    private void applySystemBars() {
+        Window w = getWindow();
+        if (w != null) {
+            w.setStatusBarColor(t.surface);
+            w.setNavigationBarColor(t.navBarBg);
+        }
+    }
+
+    private void buildRootLayout() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(t.surface);
+        root.setFitsSystemWindows(true);
+
+        // --- M3 Top App Bar ---
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(t.dp(20), t.dp(12), t.dp(14), t.dp(10));
+        topBar.setBackgroundColor(t.surface);
+
+        LinearLayout titleBox = new LinearLayout(this);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        titleBox.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView appTitle = new TextView(this);
+        appTitle.setText("TailCtl");
+        appTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 23);
+        appTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        appTitle.setTextColor(t.onSurface);
+        titleBox.addView(appTitle);
+
+        topSubtitle = new TextView(this);
+        topSubtitle.setText("正在连接底层守护进程…");
+        topSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        topSubtitle.setTextColor(t.onSurfaceVariant);
+        titleBox.addView(topSubtitle);
+
+        topBar.addView(titleBox);
+
+        FrameLayout refreshWrap = new FrameLayout(this);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(t.dp(44), t.dp(44));
+        refreshWrap.setLayoutParams(rLp);
+        refreshWrap.setBackground(t.rippleRounded(t.surfaceContainer, 22f));
+        refreshWrap.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                refreshAll(true);
+            }
+        });
+
+        refreshIcon = new ImageView(this);
+        Drawable refDrawable = getDrawable(R.drawable.ic_refresh);
+        if (refDrawable != null) {
+            refDrawable = refDrawable.mutate();
+            applyTint(refDrawable, t.onSurfaceVariant);
+            refreshIcon.setImageDrawable(refDrawable);
+        }
+        FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(t.dp(22), t.dp(22));
+        iconLp.gravity = Gravity.CENTER;
+        refreshWrap.addView(refreshIcon, iconLp);
+
+        topProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
+        topProgress.setVisibility(View.GONE);
+        FrameLayout.LayoutParams progLp = new FrameLayout.LayoutParams(t.dp(22), t.dp(22));
+        progLp.gravity = Gravity.CENTER;
+        refreshWrap.addView(topProgress, progLp);
+
+        topBar.addView(refreshWrap);
+        root.addView(topBar);
+
+        // --- Scrollable Main Content ---
+        ScrollView scrollView = new ScrollView(this);
+        scrollView.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        scrollView.setFillViewport(true);
+        scrollView.setVerticalScrollBarEnabled(false);
+
+        contentContainer = new LinearLayout(this);
+        contentContainer.setOrientation(LinearLayout.VERTICAL);
+        contentContainer.setPadding(t.dp(16), t.dp(4), t.dp(16), t.dp(24));
+        scrollView.addView(contentContainer);
+        root.addView(scrollView);
+
+        // --- M3 Bottom Navigation Bar ---
+        View divider = new View(this);
+        divider.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        divider.setBackgroundColor(t.isDark ? 0x1FFFFFFF : 0x14000000);
+        root.addView(divider);
+
+        LinearLayout navBar = new LinearLayout(this);
+        navBar.setOrientation(LinearLayout.HORIZONTAL);
+        navBar.setBackgroundColor(t.navBarBg);
+        navBar.setPadding(t.dp(8), t.dp(8), t.dp(8), t.dp(10));
+
+        String[] titles = {"设备", "传文件", "网络", "日志"};
+        int[] icons = {
+                R.drawable.ic_nav_devices,
+                R.drawable.ic_nav_drop,
+                R.drawable.ic_nav_network,
+                R.drawable.ic_nav_logs
+        };
+
+        for (int i = 0; i < 4; i++) {
+            final int tabIdx = i;
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            item.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            item.setPadding(0, t.dp(2), 0, t.dp(2));
+            item.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    selectTab(tabIdx);
+                }
+            });
+
+            FrameLayout pill = new FrameLayout(this);
+            LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(t.dp(60), t.dp(32));
+            pill.setLayoutParams(pillLp);
+
+            ImageView iv = new ImageView(this);
+            Drawable d = getDrawable(icons[i]);
+            if (d != null) iv.setImageDrawable(d.mutate());
+            FrameLayout.LayoutParams ivLp = new FrameLayout.LayoutParams(t.dp(22), t.dp(22));
+            ivLp.gravity = Gravity.CENTER;
+            pill.addView(iv, ivLp);
+
+            TextView tv = new TextView(this);
+            tv.setText(titles[i]);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            tv.setGravity(Gravity.CENTER);
+            tv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            tv.setPadding(0, t.dp(4), 0, 0);
+
+            item.addView(pill);
+            item.addView(tv);
+            navBar.addView(item);
+
+            navPills[i] = pill;
+            navIcons[i] = iv;
+            navLabels[i] = tv;
+        }
+        root.addView(navBar);
+
+        setContentView(root);
+    }
+
+    private void selectTab(int tab) {
+        currentTab = tab;
+        for (int i = 0; i < 4; i++) {
+            boolean active = (i == tab);
+            navPills[i].setBackground(active ? t.roundedRect(t.secondaryContainer, 16f) : null);
+            int tint = active ? t.onSecondaryContainer : t.onSurfaceVariant;
+            if (navIcons[i].getDrawable() != null) {
+                applyTint(navIcons[i].getDrawable(), tint);
+            }
+            navLabels[i].setTextColor(active ? t.onSurface : t.onSurfaceVariant);
+            navLabels[i].setTypeface(Typeface.create(active ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
+        }
+        if (tab == TAB_DROP) {
+            refreshReceivedFilesOnly();
+        } else if (tab == TAB_LOGS) {
+            loadLogAsync(activeLogKey);
+        }
+        renderCurrentTab();
+    }
+
+    private void setBusy(final boolean isBusy) {
+        busy = isBusy;
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                refreshIcon.setVisibility(isBusy ? View.GONE : View.VISIBLE);
+                topProgress.setVisibility(isBusy ? View.VISIBLE : View.GONE);
+            }
+        });
+    }
+
+    private void refreshAll(boolean alsoReloadExtras) {
+        setBusy(true);
+        final boolean reloadLogs = alsoReloadExtras && currentTab == TAB_LOGS;
+        final boolean reloadFiles = alsoReloadExtras || currentTab == TAB_DROP;
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final TailscaleModels.StatusSnapshot s = TailscaleClient.fetchStatus();
+                final List<TailscaleModels.ReceivedFile> files = reloadFiles ? TailscaleClient.listReceivedFiles() : null;
+                final String log = reloadLogs ? TailscaleClient.readLog(activeLogKey) : null;
+
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        snapshot = s;
+                        if (files != null) receivedFiles = files;
+                        if (log != null) activeLogText = log;
+                        ensureSelectedDropTarget();
+                        updateTopSubtitle();
+                        setBusy(false);
+                        renderCurrentTab();
+                    }
+                });
+            }
+        });
+    }
+
+    private void refreshReceivedFilesOnly() {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final List<TailscaleModels.ReceivedFile> files = TailscaleClient.listReceivedFiles();
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        receivedFiles = files;
+                        if (currentTab == TAB_DROP) renderCurrentTab();
+                    }
+                });
+            }
+        });
+    }
+
+    private void ensureSelectedDropTarget() {
+        if (snapshot.peers.isEmpty()) return;
+        for (TailscaleModels.PeerNode p : snapshot.peers) {
+            if (p.targetName().equalsIgnoreCase(selectedDropTarget)) return;
+        }
+        selectedDropTarget = snapshot.peers.get(0).targetName();
+    }
+
+    private void updateTopSubtitle() {
+        if (!snapshot.rootAvailable) {
+            topSubtitle.setText("未获取到 Root 权限");
+            return;
+        }
+        if (snapshot.modulePendingReboot) {
+            topSubtitle.setText("模块已刷入，重启后生效");
+            return;
+        }
+        if (!snapshot.moduleInstalled) {
+            topSubtitle.setText("尚未安装 tailscale-daemon 模块");
+            return;
+        }
+        if (!snapshot.daemonRunning) {
+            topSubtitle.setText("底层服务已停止");
+            return;
+        }
+        if ("Running".equalsIgnoreCase(snapshot.backendState)) {
+            int onlineCount = 0;
+            for (TailscaleModels.PeerNode p : snapshot.peers) if (p.online) onlineCount++;
+            String sub = snapshot.selfHostName + " · " + snapshot.selfIpv4 + " · " + onlineCount + " 台在线";
+            topSubtitle.setText(sub);
+        } else {
+            topSubtitle.setText("状态：" + snapshot.backendState);
+        }
+    }
+
+    private void renderCurrentTab() {
+        contentContainer.removeAllViews();
+        switch (currentTab) {
+            case TAB_NODES:
+                renderNodesTab();
+                break;
+            case TAB_DROP:
+                renderDropTab();
+                break;
+            case TAB_NETWORK:
+                renderNetworkTab();
+                break;
+            case TAB_LOGS:
+                renderLogsTab();
+                break;
+        }
+    }
+
+    // =========================================================================
+    // TAB 1: DEVICES & DAEMON CONTROL
+    // =========================================================================
+    private void renderNodesTab() {
+        boolean running = snapshot.daemonRunning && "Running".equalsIgnoreCase(snapshot.backendState);
+        boolean needsLogin = snapshot.daemonRunning &&
+                ("NeedsLogin".equalsIgnoreCase(snapshot.backendState) || !snapshot.authUrl.isEmpty());
+
+        int heroBg = running ? t.primaryContainer : (needsLogin ? t.amberBg : t.surfaceContainerHigh);
+        int heroFg = running ? t.onPrimaryContainer : (needsLogin ? t.amberFg : t.onSurface);
+
+        LinearLayout hero = t.card(this, heroBg, 28f, 20, 20);
+        LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        heroLp.bottomMargin = t.dp(12);
+        hero.setLayoutParams(heroLp);
+
+        // Title + Status pill
+        LinearLayout headRow = new LinearLayout(this);
+        headRow.setOrientation(LinearLayout.HORIZONTAL);
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView heroTitle = new TextView(this);
+        if (!snapshot.rootAvailable) {
+            heroTitle.setText("需要 Root 授权");
+        } else if (snapshot.modulePendingReboot) {
+            heroTitle.setText("模块待重启生效");
+        } else if (!snapshot.moduleInstalled) {
+            heroTitle.setText("未安装底层模块");
+        } else if (running) {
+            heroTitle.setText("已连接 · " + snapshot.selfHostName);
+        } else if (needsLogin) {
+            heroTitle.setText("等待登录授权");
+        } else if (snapshot.daemonRunning) {
+            heroTitle.setText("正在连接 (" + snapshot.backendState + ")");
+        } else {
+            heroTitle.setText("服务已停止");
+        }
+        heroTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
+        heroTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        heroTitle.setTextColor(heroFg);
+        heroTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        headRow.addView(heroTitle);
+
+        boolean envNotReady = !snapshot.rootAvailable || !snapshot.moduleInstalled;
+        String badgeLabel = !snapshot.rootAvailable ? "待授权"
+                : (snapshot.modulePendingReboot ? "待重启"
+                : (!snapshot.moduleInstalled ? "缺少模块"
+                : (running ? "内核 TUN" : (snapshot.daemonRunning ? "运行中" : "已关闭"))));
+        headRow.addView(t.badge(
+                this,
+                badgeLabel,
+                running ? t.greenBg : (envNotReady ? t.amberBg : t.surfaceContainerLow),
+                running ? t.greenFg : (envNotReady ? t.amberFg : t.onSurfaceVariant)
+        ));
+        hero.addView(headRow);
+
+        // Info subtitle
+        StringBuilder meta = new StringBuilder();
+        if (!snapshot.rootAvailable) {
+            meta.append("请在 Root 管理器（KernelSU / SukiSU / Magisk / APatch）中授予 TailCtl 超级用户权限，然后点击下方重试");
+        } else if (snapshot.modulePendingReboot) {
+            meta.append("检测到 tailscale-daemon 模块已刷入 /data/adb/modules_update，请重启设备使模块生效");
+        } else if (!snapshot.moduleInstalled) {
+            meta.append("请先在 Magisk / KernelSU / SukiSU / APatch 中刷入 tailscale-daemon 模块并重启");
+        } else {
+            if (!snapshot.selfIpv4.isEmpty()) meta.append(snapshot.selfIpv4);
+            if (!snapshot.accountLogin.isEmpty()) {
+                if (meta.length() > 0) meta.append("  ·  ");
+                meta.append(snapshot.accountLogin);
+            }
+            if (!snapshot.version.isEmpty()) {
+                if (meta.length() > 0) meta.append("  ·  ");
+                meta.append("v").append(snapshot.version);
+            }
+            if (meta.length() == 0) {
+                meta.append(snapshot.daemonRunning ? "tailscaled 正在初始化…" : "点击下方按钮启动底层 tailscaled 与 Taildrop");
+            }
+        }
+
+        TextView heroMeta = new TextView(this);
+        heroMeta.setText(meta.toString());
+        heroMeta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        heroMeta.setTextColor(heroFg);
+        heroMeta.setAlpha(0.85f);
+        heroMeta.setPadding(0, t.dp(6), 0, t.dp(12));
+        hero.addView(heroMeta);
+
+        // Quick copy chips when running
+        if (running && !snapshot.selfIpv4.isEmpty()) {
+            LinearLayout copyRow = new LinearLayout(this);
+            copyRow.setOrientation(LinearLayout.HORIZONTAL);
+            copyRow.setPadding(0, 0, 0, t.dp(14));
+
+            TextView cpIp = t.pillButton(this, "复制 IPv4", t.surfaceContainerLow, t.onSurface, false);
+            cpIp.setPadding(t.dp(12), t.dp(6), t.dp(12), t.dp(6));
+            cpIp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            cpIp.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    copyText("Tailscale IPv4", snapshot.selfIpv4);
+                }
+            });
+            copyRow.addView(cpIp);
+            copyRow.addView(t.spacer(this, 8, 1));
+
+            if (!snapshot.selfDnsName.isEmpty()) {
+                TextView cpDns = t.pillButton(this, "复制域名", t.surfaceContainerLow, t.onSurface, false);
+                cpDns.setPadding(t.dp(12), t.dp(6), t.dp(12), t.dp(6));
+                cpDns.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                cpDns.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        copyText("MagicDNS", snapshot.selfDnsName);
+                    }
+                });
+                copyRow.addView(cpDns);
+            }
+            hero.addView(copyRow);
+        }
+
+        // Primary Action Buttons
+        LinearLayout actionRow = new LinearLayout(this);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        if (needsLogin) {
+            TextView authBtn = t.pillButton(
+                    this,
+                    snapshot.authUrl.isEmpty() ? "获取登录链接" : "打开登录授权链接",
+                    t.primary,
+                    t.onPrimary,
+                    false
+            );
+            authBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f));
+            authBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (!snapshot.authUrl.isEmpty()) {
+                        openUrl(snapshot.authUrl);
+                    } else {
+                        triggerLoginFlow();
+                    }
+                }
+            });
+            actionRow.addView(authBtn);
+            actionRow.addView(t.spacer(this, 8, 1));
+        }
+
+        if (!snapshot.rootAvailable || !snapshot.moduleInstalled) {
+            TextView retryBtn = t.pillButton(this, "重新检测", t.primary, t.onPrimary, false);
+            retryBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            retryBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    refreshAll(true);
+                }
+            });
+            actionRow.addView(retryBtn);
+        } else {
+            TextView toggleBtn = t.pillButton(
+                    this,
+                    snapshot.daemonRunning ? "停止服务" : "启动服务",
+                    snapshot.daemonRunning ? t.surfaceContainerLow : t.primary,
+                    snapshot.daemonRunning ? t.errorFg : t.onPrimary,
+                    false
+            );
+            toggleBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            toggleBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (snapshot.daemonRunning) {
+                        runDaemonAction("正在停止 tailscaled…", new Runnable() {
+                            @Override
+                            public void run() {
+                                TailscaleClient.stopDaemon();
+                            }
+                        });
+                    } else {
+                        runDaemonAction("正在启动 tailscaled…", new Runnable() {
+                            @Override
+                            public void run() {
+                                TailscaleClient.startDaemon();
+                            }
+                        });
+                    }
+                }
+            });
+            actionRow.addView(toggleBtn);
+
+            if (snapshot.daemonRunning) {
+                actionRow.addView(t.spacer(this, 8, 1));
+                TextView restartBtn = t.pillButton(this, "重启", t.surfaceContainerLow, t.onSurface, false);
+                restartBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f));
+                restartBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        runDaemonAction("正在重启 tailscaled…", new Runnable() {
+                            @Override
+                            public void run() {
+                                TailscaleClient.restartDaemon();
+                            }
+                        });
+                    }
+                });
+                actionRow.addView(restartBtn);
+            }
+        }
+
+        hero.addView(actionRow);
+        contentContainer.addView(hero);
+
+        // Health or Error banner
+        if (!snapshot.errorMessage.isEmpty() || !snapshot.health.isEmpty()) {
+            LinearLayout warn = t.card(this, t.amberBg, 20f, 16, 14);
+            LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            wLp.bottomMargin = t.dp(10);
+            warn.setLayoutParams(wLp);
+
+            TextView wt = new TextView(this);
+            wt.setText("状态提示");
+            wt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            wt.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            wt.setTextColor(t.amberFg);
+            warn.addView(wt);
+
+            StringBuilder wb = new StringBuilder();
+            if (!snapshot.errorMessage.isEmpty()) wb.append(snapshot.errorMessage);
+            for (String h : snapshot.health) {
+                if (wb.length() > 0) wb.append('\n');
+                wb.append("• ").append(h);
+            }
+            TextView wm = new TextView(this);
+            wm.setText(wb.toString());
+            wm.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            wm.setTextColor(t.amberFg);
+            wm.setPadding(0, t.dp(4), 0, 0);
+            warn.addView(wm);
+            contentContainer.addView(warn);
+        }
+
+        // Peers Section
+        contentContainer.addView(t.sectionHeader(this, "Tailnet 设备（" + snapshot.peers.size() + "）"));
+
+        if (snapshot.peers.isEmpty()) {
+            LinearLayout empty = t.card(this, t.surfaceContainer, 20f, 18, 22);
+            TextView et = new TextView(this);
+            et.setText(snapshot.daemonRunning ? "暂无其他节点" : "启动服务后将显示你的 Tailnet 设备");
+            et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            et.setTextColor(t.onSurfaceVariant);
+            et.setGravity(Gravity.CENTER);
+            empty.addView(et);
+            contentContainer.addView(empty);
+            return;
+        }
+
+        for (final TailscaleModels.PeerNode peer : snapshot.peers) {
+            LinearLayout card = t.card(this, t.surfaceContainerLow, 20f, 16, 14);
+            card.setBackground(t.rippleRounded(t.surfaceContainerLow, 20f));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = t.dp(10);
+            card.setLayoutParams(lp);
+
+            LinearLayout row1 = new LinearLayout(this);
+            row1.setOrientation(LinearLayout.HORIZONTAL);
+            row1.setGravity(Gravity.CENTER_VERTICAL);
+
+            TextView nameTv = new TextView(this);
+            nameTv.setText(peer.targetName());
+            nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
+            nameTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            nameTv.setTextColor(t.onSurface);
+            row1.addView(nameTv);
+
+            row1.addView(t.spacer(this, 8, 1));
+            row1.addView(t.badge(this, peer.os.toUpperCase(Locale.US), t.surfaceContainer, t.onSurfaceVariant));
+
+            if (peer.isExitNode) {
+                row1.addView(t.spacer(this, 6, 1));
+                row1.addView(t.badge(this, "出口节点", t.primaryContainer, t.onPrimaryContainer));
+            }
+
+            View flex = new View(this);
+            flex.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
+            row1.addView(flex);
+
+            row1.addView(t.badge(
+                    this,
+                    peer.online ? "在线" : "离线",
+                    peer.online ? t.greenBg : t.surfaceContainerHigh,
+                    peer.online ? t.greenFg : t.onSurfaceVariant
+            ));
+            card.addView(row1);
+
+            TextView ipTv = new TextView(this);
+            StringBuilder detail = new StringBuilder();
+            detail.append(peer.ipv4).append("  ·  ").append(peer.connectionSummary());
+            if (peer.rxBytes > 0 || peer.txBytes > 0) {
+                detail.append("  ·  ↓").append(TailscaleModels.formatBytes(peer.rxBytes))
+                      .append(" ↑").append(TailscaleModels.formatBytes(peer.txBytes));
+            }
+            ipTv.setText(detail.toString());
+            ipTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            ipTv.setTextColor(t.onSurfaceVariant);
+            ipTv.setPadding(0, t.dp(6), 0, 0);
+            card.addView(ipTv);
+
+            String pingRes = pingCache.get(peer.targetName());
+            if (pingRes != null && !pingRes.isEmpty()) {
+                TextView pingTv = new TextView(this);
+                pingTv.setText("Ping：" + pingRes);
+                pingTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                pingTv.setTextColor(t.primary);
+                pingTv.setPadding(0, t.dp(5), 0, 0);
+                card.addView(pingTv);
+            }
+
+            card.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showPeerActionsDialog(peer);
+                }
+            });
+            contentContainer.addView(card);
+        }
+    }
+
+    private void showPeerActionsDialog(final TailscaleModels.PeerNode peer) {
+        String[] items = {
+                "复制 IPv4（" + peer.ipv4 + "）",
+                "复制 MagicDNS 域名",
+                "Ping 测延迟与链路",
+                "发送文件到此设备（Taildrop）"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle(peer.targetName() + " · " + peer.os.toUpperCase(Locale.US))
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) {
+                            copyText(peer.targetName() + " IP", peer.ipv4);
+                        } else if (which == 1) {
+                            copyText(peer.targetName() + " DNS", peer.shortDns());
+                        } else if (which == 2) {
+                            pingPeerAsync(peer);
+                        } else if (which == 3) {
+                            selectedDropTarget = peer.targetName();
+                            selectTab(TAB_DROP);
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private void pingPeerAsync(final TailscaleModels.PeerNode peer) {
+        final String key = peer.targetName();
+        pingCache.put(key, "测试中…");
+        renderCurrentTab();
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                RootShell.Result r = TailscaleClient.pingPeer(key);
+                String out = r.combined();
+                String summary = out;
+                // Extract last meaningful pong line
+                String[] lines = out.split("\n");
+                for (int i = lines.length - 1; i >= 0; i--) {
+                    String ln = lines[i].trim();
+                    if (ln.startsWith("pong from") || ln.contains("timed out") || ln.contains("no reply")) {
+                        summary = ln;
+                        break;
+                    }
+                }
+                final String finalSummary = summary.isEmpty() ? "无响应" : summary;
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        pingCache.put(key, finalSummary);
+                        if (currentTab == TAB_NODES) renderCurrentTab();
+                    }
+                });
+            }
+        });
+    }
+
+    // =========================================================================
+    // TAB 2: TAILDROP (SEND + RECEIVED FILES)
+    // =========================================================================
+    private void renderDropTab() {
+        LinearLayout sendCard = t.card(this, t.surfaceContainerLow, 24f, 18, 18);
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        scLp.bottomMargin = t.dp(12);
+        sendCard.setLayoutParams(scLp);
+
+        TextView st = new TextView(this);
+        st.setText("发送文件到其他设备");
+        st.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        st.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        st.setTextColor(t.onSurface);
+        sendCard.addView(st);
+
+        TextView sub = new TextView(this);
+        sub.setText("选择目标设备（支持多选文件，也可从任意 App 分享到 TailCtl）");
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        sub.setTextColor(t.onSurfaceVariant);
+        sub.setPadding(0, t.dp(4), 0, t.dp(12));
+        sendCard.addView(sub);
+
+        // Target device chips
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout chipsRow = new LinearLayout(this);
+        chipsRow.setOrientation(LinearLayout.HORIZONTAL);
+        chipsRow.setPadding(0, 0, 0, t.dp(14));
+
+        if (snapshot.peers.isEmpty()) {
+            chipsRow.addView(t.badge(this, "暂无可用设备", t.surfaceContainerHigh, t.onSurfaceVariant));
+        } else {
+            for (final TailscaleModels.PeerNode peer : snapshot.peers) {
+                boolean selected = peer.targetName().equalsIgnoreCase(selectedDropTarget);
+                String label = (peer.online ? "● " : "○ ") + peer.targetName();
+                TextView chip = t.pillButton(
+                        this,
+                        label,
+                        selected ? t.primary : t.surfaceContainer,
+                        selected ? t.onPrimary : t.onSurface,
+                        false
+                );
+                chip.setPadding(t.dp(14), t.dp(7), t.dp(14), t.dp(7));
+                chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                chip.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        selectedDropTarget = peer.targetName();
+                        renderCurrentTab();
+                    }
+                });
+                chipsRow.addView(chip);
+                chipsRow.addView(t.spacer(this, 8, 1));
+            }
+        }
+        hsv.addView(chipsRow);
+        sendCard.addView(hsv);
+
+        String targetLabel = selectedDropTarget.isEmpty() ? "目标设备" : selectedDropTarget;
+        TextView pickBtn = t.pillButton(
+                this,
+                "选择文件并发送到 " + targetLabel,
+                t.primary,
+                t.onPrimary,
+                false
+        );
+        pickBtn.setPadding(t.dp(16), t.dp(12), t.dp(16), t.dp(12));
+        pickBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!snapshot.daemonRunning) {
+                    Toast.makeText(MainActivity.this, "请先启动底层 tailscaled 服务", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (selectedDropTarget.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "当前没有可用的目标设备", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                startActivityForResult(intent, REQ_PICK_FILES);
+            }
+        });
+        sendCard.addView(pickBtn);
+        contentContainer.addView(sendCard);
+
+        // Received Files Section
+        LinearLayout recHeader = new LinearLayout(this);
+        recHeader.setOrientation(LinearLayout.HORIZONTAL);
+        recHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView rhTitle = t.sectionHeader(this, "已收文件 · Download/Taildrop（" + receivedFiles.size() + "）");
+        rhTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        recHeader.addView(rhTitle);
+
+        TextView reloadBtn = t.pillButton(this, "刷新列表", t.surfaceContainer, t.primary, false);
+        reloadBtn.setPadding(t.dp(12), t.dp(5), t.dp(12), t.dp(5));
+        reloadBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        reloadBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                refreshReceivedFilesOnly();
+            }
+        });
+        recHeader.addView(reloadBtn);
+        contentContainer.addView(recHeader);
+
+        if (receivedFiles.isEmpty()) {
+            LinearLayout empty = t.card(this, t.surfaceContainer, 20f, 18, 24);
+            TextView et = new TextView(this);
+            et.setText("暂无已收文件\n在其他设备执行 tailscale file cp <文件> " + snapshot.selfHostName + ": 后会自动出现在这里");
+            et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            et.setTextColor(t.onSurfaceVariant);
+            et.setGravity(Gravity.CENTER);
+            empty.addView(et);
+            contentContainer.addView(empty);
+            return;
+        }
+
+        for (final TailscaleModels.ReceivedFile rf : receivedFiles) {
+            LinearLayout fCard = t.card(this, t.surfaceContainerLow, 18f, 14, 12);
+            fCard.setBackground(t.rippleRounded(t.surfaceContainerLow, 18f));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = t.dp(8);
+            fCard.setLayoutParams(lp);
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+
+            ImageView iv = new ImageView(this);
+            Drawable fd = getDrawable(R.drawable.ic_file);
+            if (fd != null) {
+                fd = fd.mutate();
+                applyTint(fd, t.primary);
+                iv.setImageDrawable(fd);
+            }
+            LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(t.dp(24), t.dp(24));
+            ivLp.rightMargin = t.dp(12);
+            row.addView(iv, ivLp);
+
+            LinearLayout info = new LinearLayout(this);
+            info.setOrientation(LinearLayout.VERTICAL);
+            info.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView fn = new TextView(this);
+            fn.setText(rf.name);
+            fn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+            fn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            fn.setTextColor(t.onSurface);
+            info.addView(fn);
+
+            TextView fm = new TextView(this);
+            fm.setText(TailscaleModels.formatBytes(rf.sizeBytes) + "  ·  " + TailscaleModels.formatEpochSec(rf.mtimeSeconds));
+            fm.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            fm.setTextColor(t.onSurfaceVariant);
+            info.addView(fm);
+
+            row.addView(info);
+            fCard.addView(row);
+
+            fCard.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showReceivedFileDialog(rf);
+                }
+            });
+            contentContainer.addView(fCard);
+        }
+    }
+
+    private void showReceivedFileDialog(final TailscaleModels.ReceivedFile rf) {
+        String[] options = {"打开文件", "转发到其他 App", "删除文件"};
+        new AlertDialog.Builder(this)
+                .setTitle(rf.name)
+                .setItems(options, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) {
+                            openOrShareReceivedFile(rf, false);
+                        } else if (which == 1) {
+                            openOrShareReceivedFile(rf, true);
+                        } else if (which == 2) {
+                            confirmDeleteReceivedFile(rf);
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private void openOrShareReceivedFile(final TailscaleModels.ReceivedFile rf, final boolean shareMode) {
+        setBusy(true);
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                File previewFile = new File(new File(getCacheDir(), "preview"), rf.name);
+                final boolean copied = TailscaleClient.copyReceivedToCache(rf.fullPath, previewFile, Process.myUid());
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        setBusy(false);
+                        if (!copied) {
+                            Toast.makeText(MainActivity.this, "读取文件失败", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        Uri contentUri = TaildropFileProvider.uriForPreviewFile(rf.name);
+                        String mime = TaildropFileProvider.guessMimeType(rf.name);
+                        try {
+                            Intent intent;
+                            if (shareMode) {
+                                intent = new Intent(Intent.ACTION_SEND);
+                                intent.setType(mime);
+                                intent.putExtra(Intent.EXTRA_STREAM, contentUri);
+                                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                startActivity(Intent.createChooser(intent, "分享 " + rf.name));
+                            } else {
+                                intent = new Intent(Intent.ACTION_VIEW);
+                                intent.setDataAndType(contentUri, mime);
+                                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                startActivity(intent);
+                            }
+                        } catch (Throwable e) {
+                            Toast.makeText(MainActivity.this, "未找到可打开此类文件的应用：" + e.getMessage(), Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void confirmDeleteReceivedFile(final TailscaleModels.ReceivedFile rf) {
+        new AlertDialog.Builder(this)
+                .setTitle("删除已收文件")
+                .setMessage("确认永久删除 " + rf.name + "？")
+                .setPositiveButton("删除", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        executor.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                final RootShell.Result r = TailscaleClient.deleteReceivedFile(rf.fullPath);
+                                mainHandler.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        Toast.makeText(MainActivity.this, r.ok() ? "已删除" : "删除失败：" + r.combined(), Toast.LENGTH_SHORT).show();
+                                        refreshReceivedFilesOnly();
+                                    }
+                                });
+                            }
+                        });
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_FILES && resultCode == RESULT_OK && data != null) {
+            final List<Uri> uris = new ArrayList<>();
+            ClipData clip = data.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null) uris.add(u);
+                }
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+            if (!uris.isEmpty()) {
+                sendPickedUris(uris, selectedDropTarget);
+            }
+        }
+    }
+
+    private void sendPickedUris(final List<Uri> uris, final String target) {
+        setBusy(true);
+        Toast.makeText(this, "正在发送 " + uris.size() + " 个文件到 " + target + "…", Toast.LENGTH_SHORT).show();
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                List<File> staged = null;
+                String err = null;
+                try {
+                    staged = ShareUtils.stageUris(MainActivity.this, uris);
+                    RootShell.Result res = TailscaleClient.sendFiles(staged, target);
+                    if (!res.ok()) {
+                        err = res.combined();
+                        if (err.isEmpty()) err = "退出码 " + res.exitCode;
+                    }
+                } catch (Throwable e) {
+                    err = e.getMessage();
+                } finally {
+                    ShareUtils.cleanupStage(staged);
+                }
+                final String finalErr = err;
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        setBusy(false);
+                        if (finalErr == null) {
+                            Toast.makeText(MainActivity.this, "已发送到 " + target + "！", Toast.LENGTH_LONG).show();
+                        } else {
+                            Toast.makeText(MainActivity.this, "发送失败：" + finalErr, Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    // =========================================================================
+    // TAB 3: NETWORK (EXIT NODE + ACCOUNT/LOGIN + NETCHECK)
+    // =========================================================================
+    private void renderNetworkTab() {
+        // 1) Exit Node Card
+        contentContainer.addView(t.sectionHeader(this, "Exit Node 出口节点"));
+        LinearLayout exitCard = t.card(this, t.surfaceContainerLow, 22f, 16, 16);
+        LinearLayout.LayoutParams ecLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ecLp.bottomMargin = t.dp(12);
+        exitCard.setLayoutParams(ecLp);
+
+        boolean hasActiveExit = !snapshot.activeExitNodeName.isEmpty();
+        TextView exitCur = new TextView(this);
+        exitCur.setText(hasActiveExit ? ("当前出口节点：" + snapshot.activeExitNodeName) : "当前：不使用出口节点（直连 / 走当前代理）");
+        exitCur.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        exitCur.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        exitCur.setTextColor(t.onSurface);
+        exitCard.addView(exitCur);
+
+        List<TailscaleModels.PeerNode> exitCandidates = new ArrayList<>();
+        for (TailscaleModels.PeerNode p : snapshot.peers) {
+            if (p.exitNodeOption) exitCandidates.add(p);
+        }
+
+        if (exitCandidates.isEmpty()) {
+            TextView note = new TextView(this);
+            note.setText("当前 Tailnet 暂无广播 Exit Node 的设备。若在其他节点开启 --advertise-exit-node，刷新后即可在此一键切换。");
+            note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            note.setTextColor(t.onSurfaceVariant);
+            note.setPadding(0, t.dp(6), 0, 0);
+            exitCard.addView(note);
+        } else {
+            exitCard.addView(t.spacer(this, 1, 10));
+            addExitNodeOptionRow(exitCard, "不使用出口节点（直连）", "", !hasActiveExit);
+            for (TailscaleModels.PeerNode cand : exitCandidates) {
+                boolean active = cand.isExitNode || cand.targetName().equals(snapshot.activeExitNodeName);
+                addExitNodeOptionRow(exitCard, cand.targetName() + " (" + cand.ipv4 + ")", cand.ipv4, active);
+            }
+        }
+        contentContainer.addView(exitCard);
+
+        // 2) Account & Auth Card
+        contentContainer.addView(t.sectionHeader(this, "账号与登录管理"));
+        LinearLayout accCard = t.card(this, t.surfaceContainerLow, 22f, 16, 16);
+        LinearLayout.LayoutParams acLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        acLp.bottomMargin = t.dp(12);
+        accCard.setLayoutParams(acLp);
+
+        String accInfo =
+                "主机名：" + snapshot.selfHostName +
+                "\n账号：" + (snapshot.accountLogin.isEmpty() ? "—" : snapshot.accountLogin) +
+                "\nTailnet：" + (snapshot.tailnetName.isEmpty() ? "—" : snapshot.tailnetName) +
+                "\nIPv4：" + (snapshot.selfIpv4.isEmpty() ? "—" : snapshot.selfIpv4) +
+                "\nIPv6：" + (snapshot.selfIpv6.isEmpty() ? "—" : snapshot.selfIpv6) +
+                "\n版本：" + (snapshot.version.isEmpty() ? "—" : "v" + snapshot.version);
+        TextView accTv = new TextView(this);
+        accTv.setText(accInfo);
+        accTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        accTv.setTextColor(t.onSurfaceVariant);
+        accTv.setLineSpacing(t.dp(3), 1f);
+        accCard.addView(accTv);
+
+        if (!snapshot.authUrl.isEmpty()) {
+            TextView urlTv = new TextView(this);
+            urlTv.setText("当前待授权链接：\n" + snapshot.authUrl);
+            urlTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            urlTv.setTextColor(t.primary);
+            urlTv.setPadding(0, t.dp(10), 0, 0);
+            accCard.addView(urlTv);
+        }
+
+        LinearLayout accBtns = new LinearLayout(this);
+        accBtns.setOrientation(LinearLayout.HORIZONTAL);
+        accBtns.setPadding(0, t.dp(14), 0, 0);
+
+        TextView loginBtn = t.pillButton(
+                this,
+                snapshot.authUrl.isEmpty() ? "检查/获取登录链接" : "浏览器打开授权",
+                t.primaryContainer,
+                t.onPrimaryContainer,
+                false
+        );
+        loginBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        loginBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!snapshot.authUrl.isEmpty()) {
+                    openUrl(snapshot.authUrl);
+                } else {
+                    triggerLoginFlow();
+                }
+            }
+        });
+        accBtns.addView(loginBtn);
+        accBtns.addView(t.spacer(this, 8, 1));
+
+        TextView logoutBtn = t.pillButton(this, "登出设备", t.errorBg, t.errorFg, false);
+        logoutBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f));
+        logoutBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                confirmLogout();
+            }
+        });
+        accBtns.addView(logoutBtn);
+        accCard.addView(accBtns);
+        contentContainer.addView(accCard);
+
+        // 3) Netcheck Diagnostics Card
+        contentContainer.addView(t.sectionHeader(this, "网络诊断（Netcheck）"));
+        LinearLayout ncCard = t.card(this, t.surfaceContainerLow, 22f, 16, 16);
+
+        TextView ncBtn = t.pillButton(this, "运行 Tailscale Netcheck", t.primary, t.onPrimary, false);
+        ncBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                runNetcheckAsync();
+            }
+        });
+        ncCard.addView(ncBtn);
+
+        if (!netcheckOutput.isEmpty()) {
+            TextView ncOut = new TextView(this);
+            ncOut.setText(netcheckOutput);
+            ncOut.setTypeface(Typeface.MONOSPACE);
+            ncOut.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            ncOut.setTextColor(t.codeFg);
+            ncOut.setBackground(t.roundedRect(t.codeBg, 14f));
+            ncOut.setPadding(t.dp(12), t.dp(12), t.dp(12), t.dp(12));
+            ncOut.setTextIsSelectable(true);
+            LinearLayout.LayoutParams nLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            nLp.topMargin = t.dp(12);
+            ncOut.setLayoutParams(nLp);
+            ncCard.addView(ncOut);
+        }
+        contentContainer.addView(ncCard);
+    }
+
+    private void addExitNodeOptionRow(LinearLayout parent, String label, final String ipVal, boolean selected) {
+        TextView row = t.pillButton(
+                this,
+                (selected ? "✓ " : "   ") + label,
+                selected ? t.primaryContainer : t.surfaceContainer,
+                selected ? t.onPrimaryContainer : t.onSurface,
+                false
+        );
+        row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = t.dp(8);
+        row.setLayoutParams(lp);
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setBusy(true);
+                executor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        final RootShell.Result r = TailscaleClient.setExitNode(ipVal);
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                Toast.makeText(MainActivity.this,
+                                        r.ok() ? "Exit Node 已更新" : "切换失败：" + r.combined(),
+                                        Toast.LENGTH_LONG).show();
+                                refreshAll(false);
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        parent.addView(row);
+    }
+
+    private void triggerLoginFlow() {
+        setBusy(true);
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final RootShell.Result r = TailscaleClient.triggerLogin();
+                final TailscaleModels.StatusSnapshot s = TailscaleClient.fetchStatus();
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        snapshot = s;
+                        setBusy(false);
+                        if (!s.authUrl.isEmpty()) {
+                            openUrl(s.authUrl);
+                        } else {
+                            String msg = r.combined();
+                            Toast.makeText(MainActivity.this,
+                                    msg.isEmpty() ? "当前账号已登录，无需重新授权" : msg,
+                                    Toast.LENGTH_LONG).show();
+                        }
+                        renderCurrentTab();
+                    }
+                });
+            }
+        });
+    }
+
+    private void confirmLogout() {
+        new AlertDialog.Builder(this)
+                .setTitle("登出当前设备")
+                .setMessage("登出后 " + snapshot.selfHostName + " 将从 Tailnet 下线，需要重新在浏览器授权才能恢复连接。确认登出？")
+                .setPositiveButton("确认登出", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        setBusy(true);
+                        executor.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                final RootShell.Result r = TailscaleClient.logout();
+                                mainHandler.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        Toast.makeText(MainActivity.this,
+                                                r.ok() ? "已登出" : "登出失败：" + r.combined(),
+                                                Toast.LENGTH_LONG).show();
+                                        refreshAll(false);
+                                    }
+                                });
+                            }
+                        });
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void runNetcheckAsync() {
+        setBusy(true);
+        netcheckOutput = "正在运行 netcheck，请稍候（约 3~6 秒）…";
+        renderCurrentTab();
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final RootShell.Result r = TailscaleClient.runNetcheck();
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        setBusy(false);
+                        netcheckOutput = r.combined();
+                        if (netcheckOutput.isEmpty()) netcheckOutput = "（无输出）";
+                        if (currentTab == TAB_NETWORK) renderCurrentTab();
+                    }
+                });
+            }
+        });
+    }
+
+    // =========================================================================
+    // TAB 4: LOGS & ROUTING INSPECTOR
+    // =========================================================================
+    private void renderLogsTab() {
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout segRow = new LinearLayout(this);
+        segRow.setOrientation(LinearLayout.HORIZONTAL);
+        segRow.setPadding(0, t.dp(4), 0, t.dp(12));
+
+        String[][] tabs = {
+                {"tailscaled", "tailscaled"},
+                {"taildrop", "Taildrop"},
+                {"up", "启动/登录"},
+                {"routes", "路由与进程"}
+        };
+        for (final String[] pair : tabs) {
+            boolean sel = pair[0].equals(activeLogKey);
+            TextView chip = t.pillButton(
+                    this,
+                    pair[1],
+                    sel ? t.primary : t.surfaceContainer,
+                    sel ? t.onPrimary : t.onSurface,
+                    false
+            );
+            chip.setPadding(t.dp(14), t.dp(7), t.dp(14), t.dp(7));
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    activeLogKey = pair[0];
+                    loadLogAsync(activeLogKey);
+                    renderCurrentTab();
+                }
+            });
+            segRow.addView(chip);
+            segRow.addView(t.spacer(this, 8, 1));
+        }
+        hsv.addView(segRow);
+        contentContainer.addView(hsv);
+
+        LinearLayout toolRow = new LinearLayout(this);
+        toolRow.setOrientation(LinearLayout.HORIZONTAL);
+        toolRow.setPadding(0, 0, 0, t.dp(10));
+
+        TextView bReload = t.pillButton(this, "刷新", t.surfaceContainerHigh, t.onSurface, false);
+        bReload.setPadding(t.dp(14), t.dp(7), t.dp(14), t.dp(7));
+        bReload.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        bReload.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                loadLogAsync(activeLogKey);
+            }
+        });
+        toolRow.addView(bReload);
+        toolRow.addView(t.spacer(this, 8, 1));
+
+        TextView bCopy = t.pillButton(this, "复制内容", t.surfaceContainerHigh, t.onSurface, false);
+        bCopy.setPadding(t.dp(14), t.dp(7), t.dp(14), t.dp(7));
+        bCopy.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        bCopy.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                copyText("TailCtl 日志", activeLogText);
+            }
+        });
+        toolRow.addView(bCopy);
+        toolRow.addView(t.spacer(this, 8, 1));
+
+        TextView bClear = t.pillButton(this, "清空日志", t.errorBg, t.errorFg, false);
+        bClear.setPadding(t.dp(14), t.dp(7), t.dp(14), t.dp(7));
+        bClear.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        bClear.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                executor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        TailscaleClient.clearLogs();
+                        loadLogAsync(activeLogKey);
+                    }
+                });
+            }
+        });
+        toolRow.addView(bClear);
+        contentContainer.addView(toolRow);
+
+        HorizontalScrollView codeScroll = new HorizontalScrollView(this);
+        codeScroll.setBackground(t.roundedRect(t.codeBg, 18f));
+        codeScroll.setPadding(t.dp(14), t.dp(14), t.dp(14), t.dp(14));
+
+        TextView logTv = new TextView(this);
+        logTv.setText(activeLogText);
+        logTv.setTypeface(Typeface.MONOSPACE);
+        logTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        logTv.setTextColor(t.codeFg);
+        logTv.setTextIsSelectable(true);
+        codeScroll.addView(logTv);
+
+        contentContainer.addView(codeScroll);
+    }
+
+    private void loadLogAsync(final String key) {
+        activeLogText = "正在读取…";
+        setBusy(true);
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final String txt = TailscaleClient.readLog(key);
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        activeLogText = txt;
+                        setBusy(false);
+                        if (currentTab == TAB_LOGS) renderCurrentTab();
+                    }
+                });
+            }
+        });
+    }
+
+    // =========================================================================
+    // COMMON UTILITIES
+    // =========================================================================
+    private void runDaemonAction(final String toastMsg, final Runnable action) {
+        Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show();
+        setBusy(true);
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                action.run();
+                final TailscaleModels.StatusSnapshot s = TailscaleClient.fetchStatus();
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        snapshot = s;
+                        ensureSelectedDropTarget();
+                        updateTopSubtitle();
+                        setBusy(false);
+                        renderCurrentTab();
+                    }
+                });
+            }
+        });
+    }
+
+    private void copyText(String label, String text) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText(label, text));
+            Toast.makeText(this, "已复制：" + text, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void openUrl(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Throwable e) {
+            copyText("授权链接", url);
+            Toast.makeText(this, "无法直接打开浏览器，已复制链接", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void applyTint(Drawable d, int color) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            d.setColorFilter(new BlendModeColorFilter(color, BlendMode.SRC_IN));
+        } else {
+            d.setColorFilter(color, PorterDuff.Mode.SRC_IN);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        executor.shutdownNow();
+    }
+}
