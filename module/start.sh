@@ -77,13 +77,15 @@ fi
   --ssh="${ENABLE_SSH:-false}" \
   </dev/null >>"$LOG_DIR/up.log" 2>&1 &
 
-# Start Taildrop auto-receiver loop
+# Start Taildrop auto-receiver loop (wait until BackendState is Running to avoid log spam before login)
 if [ "${TAILDROP_ENABLED:-1}" = "1" ]; then
   (
     sleep 3
     while kill -0 "$TS_PID" 2>/dev/null; do
-      mkdir -p "$TAILDROP_DIR" 2>/dev/null
-      "$BIN/tailscale" --socket="$SOCK" file get --wait --loop "$TAILDROP_DIR" >>"$LOG_DIR/taildrop.log" 2>&1
+      if "$BIN/tailscale" --socket="$SOCK" status --json 2>/dev/null | grep -q '"BackendState":[[:space:]]*"Running"'; then
+        mkdir -p "$TAILDROP_DIR" 2>/dev/null
+        "$BIN/tailscale" --socket="$SOCK" file get --wait --loop "$TAILDROP_DIR" >>"$LOG_DIR/taildrop.log" 2>&1
+      fi
       sleep 5
     done
   ) </dev/null >/dev/null 2>&1 &

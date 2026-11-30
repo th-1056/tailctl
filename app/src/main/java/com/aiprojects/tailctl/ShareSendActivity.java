@@ -188,8 +188,11 @@ public final class ShareSendActivity extends Activity {
                             statusLabel.setText(snap.daemonRunning ? "未找到可用设备" : "底层 tailscaled 未运行，请先打开 TailCtl 启动服务");
                             return;
                         }
-                        statusLabel.setText("选择接收设备：");
-                        for (final TailscaleModels.PeerNode peer : snap.peers) {
+                        statusLabel.setText("选择接收设备（最近使用的前 3 台置顶）：");
+                        List<String> recentList = RecentTargets.load(ShareSendActivity.this);
+                        List<TailscaleModels.PeerNode> orderedPeers = RecentTargets.sortPeersForDrop(ShareSendActivity.this, snap.peers);
+                        for (final TailscaleModels.PeerNode peer : orderedPeers) {
+                            int recentIdx = RecentTargets.recentRank(recentList, peer.targetName());
                             LinearLayout row = new LinearLayout(ShareSendActivity.this);
                             row.setOrientation(LinearLayout.HORIZONTAL);
                             row.setGravity(Gravity.CENTER_VERTICAL);
@@ -214,12 +217,21 @@ public final class ShareSendActivity extends Activity {
                             left.addView(nameTv);
 
                             TextView subTv = new TextView(ShareSendActivity.this);
-                            subTv.setText(peer.ipv4 + " · " + peer.os.toUpperCase());
+                            subTv.setText(peer.ipv4 + "  " + peer.os.toUpperCase());
                             subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
                             subTv.setTextColor(t.onSurfaceVariant);
                             left.addView(subTv);
 
                             row.addView(left);
+                            if (recentIdx >= 0) {
+                                row.addView(t.badge(
+                                        ShareSendActivity.this,
+                                        recentIdx == 0 ? "上次" : "最近",
+                                        t.secondaryContainer,
+                                        t.onSecondaryContainer
+                                ));
+                                row.addView(t.spacer(ShareSendActivity.this, 6, 1));
+                            }
                             row.addView(t.badge(
                                     ShareSendActivity.this,
                                     peer.online ? "在线" : "离线",
@@ -277,6 +289,7 @@ public final class ShareSendActivity extends Activity {
                         progressBar.setVisibility(View.GONE);
                         peerContainer.setAlpha(1f);
                         if (finalError == null) {
+                            RecentTargets.record(ShareSendActivity.this, targetHost);
                             Toast.makeText(ShareSendActivity.this, "已通过 Taildrop 发送到 " + targetHost, Toast.LENGTH_LONG).show();
                             finish();
                         } else {

@@ -20,7 +20,7 @@ Android restricts user-space apps to a single active `VpnService`. If you use a 
    - Zero third-party dependencies, pure Android SDK, Android 12+ dynamic wallpaper colors, light/dark adaptive theme.
    - Never touches Android `VpnService` — communicates with `tailscaled` over its Unix socket via Root.
    - **Nodes Tab**: Live status hero card, start/stop/restart daemon, one-tap IPv4/MagicDNS copy, peer list with P2P/DERP indicators, traffic counters, and built-in `tailscale ping`.
-   - **Taildrop Tab + System Share Sheet**: Send single or multiple files (or plain text) directly from Gallery, Files, or any app via Android's native **Share → TailCtl** sheet; browse, open, re-share, or delete received files in `/sdcard/Download/Taildrop` without requiring `MANAGE_EXTERNAL_STORAGE`.
+   - **Taildrop Tab + System Share Sheet**: Vertical target device list that pins your 3 most recently used devices at the top (shared between the app and Android's native **Share → TailCtl** sheet); send single/multiple files or plain text, and browse, open, re-share, or delete received files in `/sdcard/Download/Taildrop` without requiring `MANAGE_EXTERNAL_STORAGE`.
    - **Network Tab**: Switch Exit Nodes, inspect account info & login/auth URLs, logout, and run `tailscale netcheck`.
    - **Logs Tab**: Live viewer for `tailscaled`, `taildrop`, `up` logs, and kernel `tailscale0` / `ip rule` / process state.
 

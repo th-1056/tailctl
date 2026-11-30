@@ -318,11 +318,12 @@ public final class MainActivity extends Activity {
     }
 
     private void ensureSelectedDropTarget() {
-        if (snapshot.peers.isEmpty()) return;
-        for (TailscaleModels.PeerNode p : snapshot.peers) {
+        List<TailscaleModels.PeerNode> ordered = RecentTargets.sortPeersForDrop(this, snapshot.peers);
+        if (ordered.isEmpty()) return;
+        for (TailscaleModels.PeerNode p : ordered) {
             if (p.targetName().equalsIgnoreCase(selectedDropTarget)) return;
         }
-        selectedDropTarget = snapshot.peers.get(0).targetName();
+        selectedDropTarget = ordered.get(0).targetName();
     }
 
     private void updateTopSubtitle() {
@@ -774,47 +775,101 @@ public final class MainActivity extends Activity {
         sendCard.addView(st);
 
         TextView sub = new TextView(this);
-        sub.setText("选择目标设备（支持多选文件，也可从任意 App 分享到 TailCtl）");
+        sub.setText("最近使用的前 3 台设备会自动置顶（也支持从任意 App 分享到 TailCtl）");
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         sub.setTextColor(t.onSurfaceVariant);
         sub.setPadding(0, t.dp(4), 0, t.dp(12));
         sendCard.addView(sub);
 
-        // Target device chips
-        HorizontalScrollView hsv = new HorizontalScrollView(this);
-        hsv.setHorizontalScrollBarEnabled(false);
-        LinearLayout chipsRow = new LinearLayout(this);
-        chipsRow.setOrientation(LinearLayout.HORIZONTAL);
-        chipsRow.setPadding(0, 0, 0, t.dp(14));
+        // Vertical target device list ordered by Recent Top 3 -> Online -> Name
+        List<String> recentList = RecentTargets.load(this);
+        List<TailscaleModels.PeerNode> dropPeers = RecentTargets.sortPeersForDrop(this, snapshot.peers);
 
-        if (snapshot.peers.isEmpty()) {
-            chipsRow.addView(t.badge(this, "暂无可用设备", t.surfaceContainerHigh, t.onSurfaceVariant));
+        LinearLayout targetList = new LinearLayout(this);
+        targetList.setOrientation(LinearLayout.VERTICAL);
+        targetList.setPadding(0, 0, 0, t.dp(8));
+
+        if (dropPeers.isEmpty()) {
+            TextView emptyTarget = new TextView(this);
+            emptyTarget.setText("暂无可用设备");
+            emptyTarget.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            emptyTarget.setTextColor(t.onSurfaceVariant);
+            emptyTarget.setPadding(t.dp(4), t.dp(4), t.dp(4), t.dp(8));
+            targetList.addView(emptyTarget);
         } else {
-            for (final TailscaleModels.PeerNode peer : snapshot.peers) {
+            for (final TailscaleModels.PeerNode peer : dropPeers) {
                 boolean selected = peer.targetName().equalsIgnoreCase(selectedDropTarget);
-                String label = (peer.online ? "● " : "○ ") + peer.targetName();
-                TextView chip = t.pillButton(
+                int recentIdx = RecentTargets.recentRank(recentList, peer.targetName());
+
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(t.dp(14), t.dp(11), t.dp(14), t.dp(11));
+                row.setBackground(selected
+                        ? t.rippleRounded(t.primaryContainer, 16f)
+                        : t.rippleRounded(t.surfaceContainer, 16f));
+                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rLp.bottomMargin = t.dp(8);
+                row.setLayoutParams(rLp);
+
+                TextView radio = new TextView(this);
+                radio.setText(selected ? "●" : "○");
+                radio.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+                radio.setTextColor(selected ? t.primary : t.onSurfaceVariant);
+                radio.setPadding(0, 0, t.dp(10), 0);
+                row.addView(radio);
+
+                LinearLayout left = new LinearLayout(this);
+                left.setOrientation(LinearLayout.VERTICAL);
+                left.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView nameTv = new TextView(this);
+                nameTv.setText(peer.targetName());
+                nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+                nameTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                nameTv.setTextColor(selected ? t.onPrimaryContainer : t.onSurface);
+                left.addView(nameTv);
+
+                TextView metaTv = new TextView(this);
+                String metaText = peer.ipv4;
+                if (!peer.os.isEmpty()) metaText = metaText + "  " + peer.os.toUpperCase(Locale.US);
+                metaTv.setText(metaText);
+                metaTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                metaTv.setTextColor(selected ? t.onPrimaryContainer : t.onSurfaceVariant);
+                metaTv.setAlpha(selected ? 0.85f : 1f);
+                left.addView(metaTv);
+
+                row.addView(left);
+
+                if (recentIdx >= 0) {
+                    row.addView(t.badge(
+                            this,
+                            recentIdx == 0 ? "上次" : "最近",
+                            selected ? t.surfaceContainerLow : t.secondaryContainer,
+                            selected ? t.primary : t.onSecondaryContainer
+                    ));
+                    row.addView(t.spacer(this, 6, 1));
+                }
+
+                row.addView(t.badge(
                         this,
-                        label,
-                        selected ? t.primary : t.surfaceContainer,
-                        selected ? t.onPrimary : t.onSurface,
-                        false
-                );
-                chip.setPadding(t.dp(14), t.dp(7), t.dp(14), t.dp(7));
-                chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-                chip.setOnClickListener(new View.OnClickListener() {
+                        peer.online ? "在线" : "离线",
+                        peer.online ? t.greenBg : t.surfaceContainerHigh,
+                        peer.online ? t.greenFg : t.onSurfaceVariant
+                ));
+
+                row.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
                         selectedDropTarget = peer.targetName();
                         renderCurrentTab();
                     }
                 });
-                chipsRow.addView(chip);
-                chipsRow.addView(t.spacer(this, 8, 1));
+                targetList.addView(row);
             }
         }
-        hsv.addView(chipsRow);
-        sendCard.addView(hsv);
+        sendCard.addView(targetList);
 
         String targetLabel = selectedDropTarget.isEmpty() ? "目标设备" : selectedDropTarget;
         TextView pickBtn = t.pillButton(
@@ -1062,6 +1117,9 @@ public final class MainActivity extends Activity {
                     public void run() {
                         setBusy(false);
                         if (finalErr == null) {
+                            RecentTargets.record(MainActivity.this, target);
+                            selectedDropTarget = target;
+                            if (currentTab == TAB_DROP) renderCurrentTab();
                             Toast.makeText(MainActivity.this, "已发送到 " + target + "！", Toast.LENGTH_LONG).show();
                         } else {
                             Toast.makeText(MainActivity.this, "发送失败：" + finalErr, Toast.LENGTH_LONG).show();

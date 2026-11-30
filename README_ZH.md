@@ -20,7 +20,7 @@ Android 系统同一时间只允许一个应用占用 `VpnService`。对于日�
    - 零第三方依赖，纯原生 Android SDK 编写，支持 Android 12+ 壁纸动态取色与深浅色自适应。
    - 完全不碰系统 `VpnService`，通过 Root 访问 `tailscaled` 的 Unix Socket 完成全部控制。
    - **设备页**：本机状态卡片、一键启停/重启守护进程、一键复制 IPv4/MagicDNS、Tailnet 节点列表（在线状态、P2P/DERP 链路、流量统计）与内置 `tailscale ping`。
-   - **传文件页 + 系统分享菜单**：支持在相册、文件管理器、聊天软件中直接点击 **「分享 → 通过 TailCtl 发送」** 传单文件、多文件或纯文本；支持查看、直接打开、转发或删除 `/sdcard/Download/Taildrop` 中的已收文件（无需授予「所有文件访问权限」）。
+   - **传文件页 + 系统分享菜单**：目标设备列表采用竖向展开并自动置顶最近使用的前 3 台设备（主界面与系统分享菜单共享排序）；支持在相册、文件管理器、聊天软件中直接点击 **「分享 → 通过 TailCtl 发送」** 传单文件、多文件或纯文本，并支持查看、直接打开、转发或删除 `/sdcard/Download/Taildrop` 中的已收文件（无需授予「所有文件访问权限」）。
    - **网络页**：Exit Node 出口节点一键切换、账号与授权链接管理（登录/登出）、一键 `tailscale netcheck` 诊断。
    - **日志页**：实时查看/复制/清空 `tailscaled`、`taildrop`、`up` 日志，以及 `tailscale0`、`ip rule` 和进程状态。
 
