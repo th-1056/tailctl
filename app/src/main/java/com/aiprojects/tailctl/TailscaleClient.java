@@ -306,6 +306,9 @@ public final class TailscaleClient {
     }
 
     public static String readLog(String which) {
+        if ("adb".equals(which)) {
+            return WirelessAdbController.readDiagnosticLog();
+        }
         String cmd;
         if ("taildrop".equals(which)) {
             cmd = "tail -n 120 " + LOG_DIR + "/taildrop.log 2>&1";

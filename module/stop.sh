@@ -2,6 +2,11 @@
 DATA_DIR="/data/adb/tailscale"
 RUN_DIR="$DATA_DIR/run"
 
+# Also turn off on-demand Tailscale Wireless ADB cleanly if active
+if [ -x "$DATA_DIR/adb/disable.sh" ]; then
+  "$DATA_DIR/adb/disable.sh" >/dev/null 2>&1 || true
+fi
+
 if [ -f "$RUN_DIR/taildrop.pid" ]; then
   kill "$(cat "$RUN_DIR/taildrop.pid")" 2>/dev/null || true
   rm -f "$RUN_DIR/taildrop.pid"

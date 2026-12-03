@@ -1,6 +1,6 @@
 # TailCtl
 
-**在已 Root 的 Android 手机上通过内核独立网卡 `tailscale0` 24 小时运行官方 `tailscaled`，与 Clash / FlClash / sing-box 等代理 VPN 和平共存 —— 配套约 53 KB 的 Google Material Design 3 原生控制台与完整双向 Taildrop。**
+**在已 Root 的 Android 手机上通过内核独立网卡 `tailscale0` 24 小时运行官方 `tailscaled`，与 Clash / FlClash / sing-box 等代理 VPN 和平共存 —— 配套约 81 KB 的 Google Material Design 3 原生控制台、完整双向 Taildrop 与按需无线 ADB。**
 
 [English](README.md) | [简体中文](README_ZH.md)
 
@@ -16,13 +16,15 @@ Android 系统同一时间只允许一个应用占用 `VpnService`。对于日�
    - 直接运行官方静态编译的 Linux `arm64` `tailscaled` / `tailscale`，创建真实内核网卡 `tailscale0`。
    - 全部文件位于 `/data/adb/` 下，零 `/system` 分区挂载，对 SUSFS 等隐藏方案友好。
    - 开机自动拉起（`service.sh`），并在后台自动运行 Taildrop 接收守护（文件自动落盘到 `/sdcard/Download/Taildrop`）。
-2. **TailCtl 原生控制台 App（约 53 KB，Material Design 3 / Material You）**
+2. **TailCtl 原生控制台 App（约 81 KB，Material Design 3 / Material You）**
    - 零第三方依赖，纯原生 Android SDK 编写，支持 Android 12+ 壁纸动态取色与深浅色自适应。
    - 完全不碰系统 `VpnService`，通过 Root 访问 `tailscaled` 的 Unix Socket 完成全部控制。
    - **设备页**：本机状态卡片、一键启停/重启守护进程、一键复制 IPv4/MagicDNS、Tailnet 节点列表（在线状态、P2P/DERP 链路、流量统计）与内置 `tailscale ping`。
    - **传文件页 + 系统分享菜单**：目标设备列表采用竖向展开并自动置顶最近使用的前 3 台设备（主界面与系统分享菜单共享排序）；支持在相册、文件管理器、聊天软件中直接点击 **「分享 → 通过 TailCtl 发送」** 传单文件、多文件或纯文本，并支持查看、直接打开、转发或删除 `/sdcard/Download/Taildrop` 中的已收文件（无需授予「所有文件访问权限」）。
-   - **网络页**：Exit Node 出口节点一键切换、账号与授权链接管理（登录/登出）、一键 `tailscale netcheck` 诊断。
-   - **日志页**：实时查看/复制/清空 `tailscaled`、`taildrop`、`up` 日志，以及 `tailscale0`、`ip rule` 和进程状态。
+   - **网络页 + 控制中心快捷磁贴**：
+     - **Tailscale 按需无线 ADB（含系统控制中心快捷磁贴）**：内置跨机型控制脚本（自动初始化至 `/data/adb/tailscale/adb/`，支持 Android 8–16 端口与防火墙兼容探测），默认关闭、按需开启。开启时先挂载 IPv4/IPv6 防火墙白名单（仅放行 `tailscale0` 上勾选的指定电脑或 Tailnet 网段，其他网卡及本机回环一律丢弃），再启用运行态 `service.adb.tcp.port`（支持非标准端口如 `25555`、自动关闭倒计时，以及免数据线导入电脑 `adbkey.pub` 公钥）；Wi-Fi / 5G 蜂窝与代理共存环境下均可直连，关闭后零监听、零防火墙残留。
+     - Exit Node 出口节点一键切换、账号与授权链接管理（登录/登出）、一键 `tailscale netcheck` 诊断。
+   - **日志页**：实时查看/复制/清空 `tailscaled`、`taildrop`、`up` 日志，以及 `tailscale0`、`ip rule`、无线 ADB 防火墙计数与进程状态。
 
 ---
 
@@ -80,6 +82,12 @@ rules:
   - IP-CIDR6,fd7a:115c:a1e0::/48,DIRECT,no-resolve
   - DOMAIN-SUFFIX,ts.net,DIRECT
 ```
+
+### 4. 按需使用 Tailscale 无线 ADB（可选，支持 Wi-Fi / 5G 跨网直连）
+1. 在 **TailCtl → 网络** 页点击「**端口与白名单设置**」：选择监听端口（默认 `25555`）、勾选允许连接的 Tailnet 电脑（或选整个 Tailnet）以及自动关闭倒计时（默认 2 小时）。
+2. 如新电脑从未通过 USB 授权过本机，可通过 Taildrop 将电脑的 `~/.android/adbkey.pub` 发送至手机，点击「**导入 ADB 公钥**」一键写入 `/data/misc/adb/adb_keys`，全程无需插线。
+3. 点击「**添加到系统控制中心快捷开关**」将「**Tailscale ADB**」磁贴加入下拉控制中心（支持锁屏校验防误触）。
+4. 需要调试时点一下磁贴开启，电脑运行 `adb connect <手机Tailscale_IP>:<端口>` 即可连接；用完再点一次磁贴（或等待倒计时结束）即可彻底关闭端口并清理防火墙规则。
 
 ---
 

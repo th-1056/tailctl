@@ -2,8 +2,10 @@ package com.aiprojects.tailctl;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.StatusBarManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
@@ -12,6 +14,7 @@ import android.graphics.BlendModeColorFilter;
 import android.graphics.PorterDuff;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -32,7 +35,10 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -40,6 +46,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 /**
  * TailCtl - Google Material Design 3 (Material You) console for the rooted tailscaled module.
@@ -47,6 +54,7 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
 
     private static final int REQ_PICK_FILES = 1001;
+    private static final int REQ_PICK_ADB_PUB = 1002;
 
     private static final int TAB_NODES = 0;
     private static final int TAB_DROP = 1;
@@ -61,6 +69,7 @@ public final class MainActivity extends Activity {
 
     // App state
     private TailscaleModels.StatusSnapshot snapshot = new TailscaleModels.StatusSnapshot();
+    private WirelessAdbController.AdbStatus adbStatus = new WirelessAdbController.AdbStatus();
     private List<TailscaleModels.ReceivedFile> receivedFiles = new ArrayList<>();
     private final Map<String, String> pingCache = new HashMap<>();
     private String selectedDropTarget = "";
@@ -282,6 +291,7 @@ public final class MainActivity extends Activity {
             @Override
             public void run() {
                 final TailscaleModels.StatusSnapshot s = TailscaleClient.fetchStatus();
+                final WirelessAdbController.AdbStatus adb = WirelessAdbController.fetchStatus();
                 final List<TailscaleModels.ReceivedFile> files = reloadFiles ? TailscaleClient.listReceivedFiles() : null;
                 final String log = reloadLogs ? TailscaleClient.readLog(activeLogKey) : null;
 
@@ -289,10 +299,12 @@ public final class MainActivity extends Activity {
                     @Override
                     public void run() {
                         snapshot = s;
+                        adbStatus = adb;
                         if (files != null) receivedFiles = files;
                         if (log != null) activeLogText = log;
                         ensureSelectedDropTarget();
                         updateTopSubtitle();
+                        WirelessAdbController.requestTileSync(MainActivity.this);
                         setBusy(false);
                         renderCurrentTab();
                     }
@@ -1088,6 +1100,8 @@ public final class MainActivity extends Activity {
             if (!uris.isEmpty()) {
                 sendPickedUris(uris, selectedDropTarget);
             }
+        } else if (requestCode == REQ_PICK_ADB_PUB && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            importAdbKeyFromUriAsync(data.getData());
         }
     }
 
@@ -1131,9 +1145,159 @@ public final class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // TAB 3: NETWORK (EXIT NODE + ACCOUNT/LOGIN + NETCHECK)
+    // TAB 3: NETWORK (WIRELESS ADB + EXIT NODE + ACCOUNT/LOGIN + NETCHECK)
     // =========================================================================
     private void renderNetworkTab() {
+        // 0) Tailscale Wireless ADB (On-Demand) Card
+        contentContainer.addView(t.sectionHeader(this, "Tailscale 无线 ADB（按需）"));
+        LinearLayout adbCard = t.card(this, t.surfaceContainerLow, 22f, 16, 16);
+        LinearLayout.LayoutParams adbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        adbLp.bottomMargin = t.dp(12);
+        adbCard.setLayoutParams(adbLp);
+
+        LinearLayout adbHead = new LinearLayout(this);
+        adbHead.setOrientation(LinearLayout.HORIZONTAL);
+        adbHead.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView adbTitle = new TextView(this);
+        adbTitle.setText(adbStatus.enabled ? "无线调试已开启" : "无线调试已关闭");
+        adbTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        adbTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        adbTitle.setTextColor(t.onSurface);
+        adbTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        adbHead.addView(adbTitle);
+
+        String adbBadgeText = !adbStatus.installed ? "未部署"
+                : (adbStatus.enabled ? "防火墙已保护" : "默认关闭");
+        int adbBadgeBg = !adbStatus.installed ? t.amberBg
+                : (adbStatus.enabled ? t.greenBg : t.surfaceContainerHigh);
+        int adbBadgeFg = !adbStatus.installed ? t.amberFg
+                : (adbStatus.enabled ? t.greenFg : t.onSurfaceVariant);
+        adbHead.addView(t.badge(this, adbBadgeText, adbBadgeBg, adbBadgeFg));
+        adbCard.addView(adbHead);
+
+        StringBuilder adbDetail = new StringBuilder();
+        if (!adbStatus.rootAvailable) {
+            adbDetail.append("未获取到 Root 权限，授权后即可自动初始化并按需开关。");
+        } else if (!adbStatus.installed) {
+            adbDetail.append("初始化失败：").append(adbStatus.errorMessage.isEmpty() ? "请点击右上角刷新重试" : adbStatus.errorMessage);
+        } else {
+            String ep = adbStatus.connectEndpoint();
+            adbDetail.append("端点：").append(ep.isEmpty() ? ("端口 " + adbStatus.port) : ep);
+            String v6Txt = "na".equals(adbStatus.fwV6State) ? "未启用(已降级)"
+                    : (adbStatus.fwV6 ? "已隔离" : "未挂");
+            adbDetail.append("\n防火墙：IPv4=").append(adbStatus.fwV4 ? "已隔离" : "未挂")
+                     .append(" · IPv6=").append(v6Txt);
+
+            String modeLabel = "peers".equals(adbStatus.allowMode) ? "仅指定设备"
+                    : ("custom".equals(adbStatus.allowMode) ? "自定义 CIDR" : "整个 Tailnet");
+            adbDetail.append("\n白名单：").append(modeLabel);
+            if (!adbStatus.allowPeers.isEmpty()) {
+                adbDetail.append("（").append(adbStatus.allowPeers).append("）");
+            } else if (!adbStatus.allowV4.isEmpty()) {
+                adbDetail.append("（").append(adbStatus.allowV4).append("）");
+            }
+
+            if (adbStatus.enabled && adbStatus.autoOffMin > 0 && adbStatus.remainingSec > 0) {
+                adbDetail.append("\n自动关闭：剩余约 ").append(adbStatus.remainingLabel());
+            } else if (adbStatus.autoOffMin > 0) {
+                adbDetail.append("\n自动关闭：开启后 ").append(formatAutoOffSetting(adbStatus.autoOffMin)).append("自动关闭");
+            } else {
+                adbDetail.append("\n自动关闭：手动关闭");
+            }
+            adbDetail.append("  ·  已授权公钥：").append(adbStatus.adbKeysCount).append(" 台");
+            if (!adbStatus.errorMessage.isEmpty()) {
+                adbDetail.append("\n提示：").append(adbStatus.errorMessage);
+            }
+        }
+        TextView adbDesc = new TextView(this);
+        adbDesc.setText(adbDetail.toString());
+        adbDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        adbDesc.setTextColor(t.onSurfaceVariant);
+        adbDesc.setLineSpacing(t.dp(3), 1f);
+        adbDesc.setPadding(0, t.dp(6), 0, t.dp(12));
+        adbCard.addView(adbDesc);
+
+        if (adbStatus.installed) {
+            LinearLayout adbBtns = new LinearLayout(this);
+            adbBtns.setOrientation(LinearLayout.HORIZONTAL);
+
+            TextView adbToggle = t.pillButton(
+                    this,
+                    adbStatus.enabled ? "关闭无线 ADB" : "开启无线 ADB",
+                    adbStatus.enabled ? t.errorBg : t.primary,
+                    adbStatus.enabled ? t.errorFg : t.onPrimary,
+                    false
+            );
+            adbToggle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            adbToggle.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    toggleWirelessAdbAsync(!adbStatus.enabled);
+                }
+            });
+            adbBtns.addView(adbToggle);
+
+            if (adbStatus.enabled && !adbStatus.connectEndpoint().isEmpty()) {
+                adbBtns.addView(t.spacer(this, 8, 1));
+                final String cmdText = "adb connect " + adbStatus.connectEndpoint();
+                TextView cpCmd = t.pillButton(this, "复制连接命令", t.primaryContainer, t.onPrimaryContainer, false);
+                cpCmd.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                cpCmd.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        copyText("ADB 连接命令", cmdText);
+                    }
+                });
+                adbBtns.addView(cpCmd);
+            }
+            adbCard.addView(adbBtns);
+
+            LinearLayout adbSubBtns = new LinearLayout(this);
+            adbSubBtns.setOrientation(LinearLayout.HORIZONTAL);
+            adbSubBtns.setPadding(0, t.dp(8), 0, 0);
+
+            TextView cfgBtn = t.pillButton(this, "端口与白名单设置", t.surfaceContainer, t.onSurface, false);
+            cfgBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            cfgBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            cfgBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openWirelessAdbConfigDialog();
+                }
+            });
+            adbSubBtns.addView(cfgBtn);
+            adbSubBtns.addView(t.spacer(this, 8, 1));
+
+            TextView keyBtn = t.pillButton(this, "导入 ADB 公钥", t.surfaceContainer, t.onSurface, false);
+            keyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            keyBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            keyBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openPubKeyImportDialog();
+                }
+            });
+            adbSubBtns.addView(keyBtn);
+            adbCard.addView(adbSubBtns);
+
+            TextView addTileBtn = t.pillButton(this, "添加到系统控制中心快捷开关", t.surfaceContainer, t.onSurface, false);
+            LinearLayout.LayoutParams tileBtnLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tileBtnLp.topMargin = t.dp(8);
+            addTileBtn.setLayoutParams(tileBtnLp);
+            addTileBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            addTileBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    requestAddWirelessAdbTile();
+                }
+            });
+            adbCard.addView(addTileBtn);
+        }
+        contentContainer.addView(adbCard);
+
         // 1) Exit Node Card
         contentContainer.addView(t.sectionHeader(this, "Exit Node 出口节点"));
         LinearLayout exitCard = t.card(this, t.surfaceContainerLow, 22f, 16, 16);
@@ -1271,6 +1435,256 @@ public final class MainActivity extends Activity {
         contentContainer.addView(ncCard);
     }
 
+    private static String formatAutoOffSetting(int minutes) {
+        if (minutes <= 0) return "手动关闭";
+        if (minutes % 60 == 0) return (minutes / 60) + " 小时";
+        return minutes + " 分钟";
+    }
+
+    private void openWirelessAdbConfigDialog() {
+        WirelessAdbDialogs.showConfigDialog(
+                this, t, adbStatus, snapshot.peers,
+                new WirelessAdbDialogs.ConfigSaveCallback() {
+                    @Override
+                    public void onSave(final WirelessAdbController.AdbConfig cfg) {
+                        final boolean wasEnabled = adbStatus.enabled;
+                        setBusy(true);
+                        executor.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                final RootShell.Result r = WirelessAdbController.saveConfig(cfg, wasEnabled);
+                                final WirelessAdbController.AdbStatus st = WirelessAdbController.fetchStatus();
+                                mainHandler.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        adbStatus = st;
+                                        WirelessAdbController.requestTileSync(MainActivity.this);
+                                        setBusy(false);
+                                        if (!r.ok()) {
+                                            Toast.makeText(MainActivity.this, "保存失败：" + r.combined(), Toast.LENGTH_LONG).show();
+                                        } else if (wasEnabled) {
+                                            Toast.makeText(MainActivity.this, "配置已保存并热生效", Toast.LENGTH_SHORT).show();
+                                        } else {
+                                            Toast.makeText(MainActivity.this, "配置已保存（下次开启时生效）", Toast.LENGTH_SHORT).show();
+                                        }
+                                        if (currentTab == TAB_NETWORK) renderCurrentTab();
+                                    }
+                                });
+                            }
+                        });
+                    }
+                }
+        );
+    }
+
+    private void openPubKeyImportDialog() {
+        setBusy(true);
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final List<WirelessAdbController.PubKeyEntry> keys = WirelessAdbController.listAuthorizedKeys();
+                final List<TailscaleModels.ReceivedFile> pubs = WirelessAdbController.listTaildropPubFiles();
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        setBusy(false);
+                        WirelessAdbDialogs.showPubKeyDialog(
+                                MainActivity.this, t, keys, pubs,
+                                new WirelessAdbDialogs.PubKeyImportCallback() {
+                                    @Override
+                                    public void onImportText(String keyText) {
+                                        importAdbKeyTextAsync(keyText);
+                                    }
+
+                                    @Override
+                                    public void onImportTaildropFile(TailscaleModels.ReceivedFile file) {
+                                        importAdbKeyTaildropAsync(file);
+                                    }
+
+                                    @Override
+                                    public void onPickFileFromSystem() {
+                                        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                                        intent.setType("*/*");
+                                        startActivityForResult(intent, REQ_PICK_ADB_PUB);
+                                    }
+                                }
+                        );
+                    }
+                });
+            }
+        });
+    }
+
+    private void importAdbKeyTextAsync(final String keyText) {
+        final boolean wasEnabled = adbStatus.enabled;
+        setBusy(true);
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final RootShell.Result r = WirelessAdbController.importAdbPublicKey(keyText, wasEnabled);
+                final WirelessAdbController.AdbStatus st = WirelessAdbController.fetchStatus();
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        adbStatus = st;
+                        setBusy(false);
+                        showPubKeyImportResult(r);
+                        if (currentTab == TAB_NETWORK) renderCurrentTab();
+                    }
+                });
+            }
+        });
+    }
+
+    private void importAdbKeyTaildropAsync(final TailscaleModels.ReceivedFile rf) {
+        final boolean wasEnabled = adbStatus.enabled;
+        setBusy(true);
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final RootShell.Result r = WirelessAdbController.importAdbPublicKeyFromPath(rf.fullPath, wasEnabled);
+                final WirelessAdbController.AdbStatus st = WirelessAdbController.fetchStatus();
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        adbStatus = st;
+                        setBusy(false);
+                        showPubKeyImportResult(r);
+                        if (currentTab == TAB_NETWORK) renderCurrentTab();
+                    }
+                });
+            }
+        });
+    }
+
+    private void importAdbKeyFromUriAsync(final Uri uri) {
+        final boolean wasEnabled = adbStatus.enabled;
+        setBusy(true);
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                RootShell.Result r;
+                try {
+                    String content = readSmallTextFromUri(uri);
+                    r = WirelessAdbController.importAdbPublicKey(content, wasEnabled);
+                } catch (Throwable e) {
+                    r = new RootShell.Result(1, "", "读取文件失败：" + e.getMessage());
+                }
+                final RootShell.Result finalRes = r;
+                final WirelessAdbController.AdbStatus st = WirelessAdbController.fetchStatus();
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        adbStatus = st;
+                        setBusy(false);
+                        showPubKeyImportResult(finalRes);
+                        if (currentTab == TAB_NETWORK) renderCurrentTab();
+                    }
+                });
+            }
+        });
+    }
+
+    private void showPubKeyImportResult(RootShell.Result r) {
+        if (!r.ok()) {
+            Toast.makeText(this, "导入失败：" + r.combined(), Toast.LENGTH_LONG).show();
+        } else if ("ALREADY_EXISTS".equals(r.stdout.trim())) {
+            Toast.makeText(this, "该电脑公钥已在授权列表中，无需重复导入", Toast.LENGTH_SHORT).show();
+        } else {
+            String tag = r.stdout.startsWith("IMPORTED:") ? r.stdout.substring("IMPORTED:".length()).trim() : "";
+            Toast.makeText(this, "已授权公钥" + (tag.isEmpty() ? "" : ("：" + tag)), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private String readSmallTextFromUri(Uri uri) throws Exception {
+        InputStream in = getContentResolver().openInputStream(uri);
+        if (in == null) throw new Exception("无法打开文件流");
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[2048];
+            int total = 0;
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                total += n;
+                if (total > 16384) throw new Exception("文件过大（adbkey.pub 通常小于 2 KB）");
+                bos.write(buf, 0, n);
+            }
+            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+        } finally {
+            in.close();
+        }
+    }
+
+    private void toggleWirelessAdbAsync(final boolean enable) {
+        setBusy(true);
+        Toast.makeText(this, enable ? "正在开启 Tailscale 无线 ADB…" : "正在关闭并清理防火墙…", Toast.LENGTH_SHORT).show();
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final RootShell.Result r = enable
+                        ? WirelessAdbController.enable()
+                        : WirelessAdbController.disable();
+                final WirelessAdbController.AdbStatus st = WirelessAdbController.fetchStatus();
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        adbStatus = st;
+                        WirelessAdbController.requestTileSync(MainActivity.this);
+                        setBusy(false);
+                        if (!r.ok()) {
+                            String err = r.combined();
+                            Toast.makeText(MainActivity.this,
+                                    (enable ? "开启失败：" : "关闭失败：") + (err.isEmpty() ? ("exit " + r.exitCode) : err),
+                                    Toast.LENGTH_LONG).show();
+                        } else if (st.enabled) {
+                            Toast.makeText(MainActivity.this,
+                                    "已开启：" + st.connectEndpoint(),
+                                    Toast.LENGTH_SHORT).show();
+                        } else {
+                            Toast.makeText(MainActivity.this, "已关闭并清理防火墙规则", Toast.LENGTH_SHORT).show();
+                        }
+                        if (currentTab == TAB_NETWORK) renderCurrentTab();
+                    }
+                });
+            }
+        });
+    }
+
+    private void requestAddWirelessAdbTile() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                StatusBarManager sbm = getSystemService(StatusBarManager.class);
+                if (sbm != null) {
+                    sbm.requestAddTileService(
+                            new ComponentName(this, WirelessAdbTileService.class),
+                            getString(R.string.tile_wireless_adb),
+                            Icon.createWithResource(this, R.drawable.ic_tile_adb),
+                            executor,
+                            new Consumer<Integer>() {
+                                @Override
+                                public void accept(final Integer result) {
+                                    mainHandler.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (result != null && result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) {
+                                                Toast.makeText(MainActivity.this, "「Tailscale ADB」已在控制中心中", Toast.LENGTH_SHORT).show();
+                                            } else if (result != null && result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED) {
+                                                Toast.makeText(MainActivity.this, "已添加到控制中心！", Toast.LENGTH_SHORT).show();
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                    );
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        Toast.makeText(this, "请下拉控制中心 → 点击编辑 → 添加「Tailscale ADB」磁贴", Toast.LENGTH_LONG).show();
+    }
+
     private void addExitNodeOptionRow(LinearLayout parent, String label, final String ipVal, boolean selected) {
         TextView row = t.pillButton(
                 this,
@@ -1399,7 +1813,8 @@ public final class MainActivity extends Activity {
                 {"tailscaled", "tailscaled"},
                 {"taildrop", "Taildrop"},
                 {"up", "启动/登录"},
-                {"routes", "路由与进程"}
+                {"routes", "路由与进程"},
+                {"adb", "无线 ADB"}
         };
         for (final String[] pair : tabs) {
             boolean sel = pair[0].equals(activeLogKey);

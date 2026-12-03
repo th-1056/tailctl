@@ -1,6 +1,6 @@
 # TailCtl
 
-**Run official Linux `tailscaled` on a dedicated kernel `tailscale0` interface alongside Clash / FlClash / sing-box VPNs on rooted Android — paired with an ultra-lightweight (~53 KB) Material Design 3 control app & full bidirectional Taildrop.**
+**Run official Linux `tailscaled` on a dedicated kernel `tailscale0` interface alongside Clash / FlClash / sing-box VPNs on rooted Android — paired with an ultra-lightweight (~81 KB) Material Design 3 control app, full bidirectional Taildrop, and on-demand Wireless ADB.**
 
 [English](README.md) | [简体中文](README_ZH.md)
 
@@ -16,13 +16,15 @@ Android restricts user-space apps to a single active `VpnService`. If you use a 
    - Runs official static Linux `arm64` `tailscaled` + `tailscale` on a real kernel `tailscale0` TUN device.
    - Zero `/system` mounts — lives entirely under `/data/adb/` (friendly to SUSFS / root-hiding setups).
    - Automatic boot startup (`service.sh`) and background Taildrop auto-receiver (`tailscale file get --wait --loop /sdcard/Download/Taildrop`).
-2. **TailCtl Companion App (~53 KB, Material Design 3 / Material You)**
+2. **TailCtl Companion App (~81 KB, Material Design 3 / Material You)**
    - Zero third-party dependencies, pure Android SDK, Android 12+ dynamic wallpaper colors, light/dark adaptive theme.
    - Never touches Android `VpnService` — communicates with `tailscaled` over its Unix socket via Root.
    - **Nodes Tab**: Live status hero card, start/stop/restart daemon, one-tap IPv4/MagicDNS copy, peer list with P2P/DERP indicators, traffic counters, and built-in `tailscale ping`.
    - **Taildrop Tab + System Share Sheet**: Vertical target device list that pins your 3 most recently used devices at the top (shared between the app and Android's native **Share → TailCtl** sheet); send single/multiple files or plain text, and browse, open, re-share, or delete received files in `/sdcard/Download/Taildrop` without requiring `MANAGE_EXTERNAL_STORAGE`.
-   - **Network Tab**: Switch Exit Nodes, inspect account info & login/auth URLs, logout, and run `tailscale netcheck`.
-   - **Logs Tab**: Live viewer for `tailscaled`, `taildrop`, `up` logs, and kernel `tailscale0` / `ip rule` / process state.
+   - **Network Tab + Quick Settings Tile**:
+     - **On-Demand Tailscale Wireless ADB**: Built-in cross-device scripts auto-provisioned under `/data/adb/tailscale/adb/` (Android 8–16 firewall & port probe fallbacks). Off by default; when toggled on from the app or the **Tailscale ADB** Control Center tile (with lock-screen verification), it arms an IPv4/IPv6 `TS_ADB_IN` firewall chain allowing only selected Tailnet peers (or your Tailnet CIDR) over `tailscale0` while dropping Wi-Fi, cellular IPv6, and loopback traffic, then binds a configurable non-standard port (default `25555`) with an optional wall-clock auto-off timer and cable-free `adbkey.pub` import. Works over Wi-Fi and 5G cellular alongside proxy VPNs, and cleans up all rules when turned off.
+     - Switch Exit Nodes, inspect account info & login/auth URLs, logout, and run `tailscale netcheck`.
+   - **Logs Tab**: Live viewer for `tailscaled`, `taildrop`, `up`, `routes`, and Wireless ADB firewall/action logs.
 
 ---
 
@@ -78,6 +80,12 @@ rules:
   - IP-CIDR6,fd7a:115c:a1e0::/48,DIRECT,no-resolve
   - DOMAIN-SUFFIX,ts.net,DIRECT
 ```
+
+### 4. On-Demand Tailscale Wireless ADB (Optional, Wi-Fi & 5G Ready)
+1. Open **TailCtl → Network** and tap **Port & Whitelist Settings** to choose a port (default `25555`), check the specific Tailnet peers allowed to connect (or allow the entire Tailnet over `tailscale0`), and set an auto-off timer (default 2 hours).
+2. If a new computer has never been authorized over USB, send its `~/.android/adbkey.pub` via Taildrop and tap **Import ADB Public Key** to authorize it directly into `/data/misc/adb/adb_keys` without a cable.
+3. Tap **Add Quick Settings Tile** to place the **Tailscale ADB** tile in your Control Center.
+4. Toggle the tile on whenever you need debugging and run `adb connect <phone_tailscale_ip>:<port>` from your computer; toggle it off (or let the auto-off timer expire) to restore zero open ports and zero firewall residue.
 
 ---
 
