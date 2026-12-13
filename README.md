@@ -20,9 +20,10 @@ Android restricts user-space apps to a single active `VpnService`. If you use a 
    - Zero third-party dependencies, pure Android SDK, Android 12+ dynamic wallpaper colors, light/dark adaptive theme.
    - Never touches Android `VpnService` — communicates with `tailscaled` over its Unix socket via Root.
    - **Nodes Tab**: Live status hero card, start/stop/restart daemon, one-tap IPv4/MagicDNS copy, peer list with P2P/DERP indicators, traffic counters, and built-in `tailscale ping`.
-   - **Taildrop Tab + System Share Sheet**: Vertical target device list that pins your 3 most recently used devices at the top (shared between the app and Android's native **Share → TailCtl** sheet); send single/multiple files or plain text, and browse, open, re-share, or delete received files in `/sdcard/Download/Taildrop` without requiring `MANAGE_EXTERNAL_STORAGE`.
+   - **Taildrop Tab + System Share Sheet**: Vertical target device list that pins your 3 most recently used devices at the top (shared between the app and Android's native **Share → TailCtl** sheet); zero-cache streaming transfer with live progress bar (percentage, bytes, MB/s, ETA, and Cancel button) and no timeout limit for large files; browse, open, re-share, or delete received files in `/sdcard/Download/Taildrop` without requiring `MANAGE_EXTERNAL_STORAGE`.
    - **Network Tab + Quick Settings Tile**:
      - **On-Demand Tailscale Wireless ADB**: Built-in cross-device scripts auto-provisioned under `/data/adb/tailscale/adb/` (Android 8–16 firewall & port probe fallbacks). Off by default; when toggled on from the app or the **Tailscale ADB** Control Center tile (with lock-screen verification), it arms an IPv4/IPv6 `TS_ADB_IN` firewall chain allowing only selected Tailnet peers (or your Tailnet CIDR) over `tailscale0` while dropping Wi-Fi, cellular IPv6, and loopback traffic, then binds a configurable non-standard port (default `25555`) with an optional wall-clock auto-off timer and cable-free `adbkey.pub` import. Works over Wi-Fi and 5G cellular alongside proxy VPNs, and cleans up all rules when turned off.
+     - **MagicDNS Hosts Resolution (Zero Resident Process)**: Maps `<machine>.<tailnet>.ts.net` and short hostnames into `/data/adb/tailscale/hosts` and bind-mounts over `/system/etc/hosts` in PID 1's mount namespace so every app and browser resolves Tailnet names even when `ACCEPT_DNS=false` and no proxy VPN is running. Runs once at daemon start and refreshes on demand from TailCtl (zero background polling, preserves underlying AdAway/systemless hosts).
      - Switch Exit Nodes, inspect account info & login/auth URLs, logout, and run `tailscale netcheck`.
    - **Logs Tab**: Live viewer for `tailscaled`, `taildrop`, `up`, `routes`, and Wireless ADB firewall/action logs.
 
@@ -101,7 +102,10 @@ TAILDROP_ENABLED=1                 # 1 = auto-receive Taildrop files, 0 = disabl
 ACCEPT_ROUTES=false
 ACCEPT_DNS=false
 ENABLE_SSH=false
+MAGICDNS_HOSTS=1                   # 1 = resolve MagicDNS names in all apps via hosts bind-mount
 ```
+
+**MagicDNS names on Android.** When `ACCEPT_DNS=false`, Android resolves hostnames through `netd` and your carrier / Wi-Fi DNS, which return `NXDOMAIN` for `<machine>.<tailnet>.ts.net`. With `MAGICDNS_HOSTS=1`, the module writes tailnet nodes into `/data/adb/tailscale/hosts` and bind-mounts it over `/system/etc/hosts` in PID 1's mount namespace (`netd` reads `/system/etc/hosts` before querying any DNS server). It runs once after login and exits immediately (no resident loop, zero extra battery cost), and TailCtl automatically refreshes it whenever you open or refresh the app (plus a dedicated toggle and Sync button under **Network**). Underlying systemless hosts layers (such as AdAway) are preserved, nothing on `/system` is modified, and stopping the daemon cleanly unmounts only TailCtl's layer. Browsers that force their own Secure DNS (DoH) bypass system hosts unless disabled or excluded for `*.ts.net`.
 
 ---
 

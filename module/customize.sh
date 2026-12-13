@@ -25,6 +25,7 @@ set_perm "$MODPATH/bin/tailscale" 0 0 0755
 set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/start.sh" 0 0 0755
 set_perm "$MODPATH/stop.sh" 0 0 0755
+set_perm "$MODPATH/magicdns-hosts.sh" 0 0 0755
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
 
 DATA_DIR="/data/adb/tailscale"
@@ -41,6 +42,7 @@ TAILDROP_ENABLED=1
 ACCEPT_ROUTES=false
 ACCEPT_DNS=false
 ENABLE_SSH=false
+MAGICDNS_HOSTS=1
 EOF
   chmod 644 "$DATA_DIR/config.env"
   ui_print "- Created default config: $DATA_DIR/config.env"

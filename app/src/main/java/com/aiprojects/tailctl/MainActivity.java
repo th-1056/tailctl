@@ -9,6 +9,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.graphics.BlendMode;
 import android.graphics.BlendModeColorFilter;
 import android.graphics.PorterDuff;
@@ -46,6 +47,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -70,6 +73,7 @@ public final class MainActivity extends Activity {
     // App state
     private TailscaleModels.StatusSnapshot snapshot = new TailscaleModels.StatusSnapshot();
     private WirelessAdbController.AdbStatus adbStatus = new WirelessAdbController.AdbStatus();
+    private MagicDnsHosts.Status magicDnsStatus = new MagicDnsHosts.Status();
     private List<TailscaleModels.ReceivedFile> receivedFiles = new ArrayList<>();
     private final Map<String, String> pingCache = new HashMap<>();
     private String selectedDropTarget = "";
@@ -292,6 +296,9 @@ public final class MainActivity extends Activity {
             public void run() {
                 final TailscaleModels.StatusSnapshot s = TailscaleClient.fetchStatus();
                 final WirelessAdbController.AdbStatus adb = WirelessAdbController.fetchStatus();
+                final MagicDnsHosts.Status mdns = s.rootAvailable
+                        ? MagicDnsHosts.syncAndFetchStatus(s.daemonRunning, s.backendState)
+                        : new MagicDnsHosts.Status();
                 final List<TailscaleModels.ReceivedFile> files = reloadFiles ? TailscaleClient.listReceivedFiles() : null;
                 final String log = reloadLogs ? TailscaleClient.readLog(activeLogKey) : null;
 
@@ -300,6 +307,7 @@ public final class MainActivity extends Activity {
                     public void run() {
                         snapshot = s;
                         adbStatus = adb;
+                        magicDnsStatus = mdns;
                         if (files != null) receivedFiles = files;
                         if (log != null) activeLogText = log;
                         ensureSelectedDropTarget();
@@ -1106,37 +1114,234 @@ public final class MainActivity extends Activity {
     }
 
     private void sendPickedUris(final List<Uri> uris, final String target) {
+        if (uris == null || uris.isEmpty()) return;
         setBusy(true);
-        Toast.makeText(this, "正在发送 " + uris.size() + " 个文件到 " + target + "…", Toast.LENGTH_SHORT).show();
+
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final AtomicReference<java.lang.Process> activeProc = new AtomicReference<>();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(t.dp(24), t.dp(16), t.dp(24), t.dp(8));
+
+        final TextView fileTv = new TextView(this);
+        fileTv.setText("正在准备 " + uris.size() + " 个文件…");
+        fileTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        fileTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        fileTv.setTextColor(t.onSurface);
+        fileTv.setMaxLines(2);
+        box.addView(fileTv);
+
+        final ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setMax(1000);
+        pb.setIndeterminate(true);
+        pb.setProgressTintList(ColorStateList.valueOf(t.primary));
+        pb.setIndeterminateTintList(ColorStateList.valueOf(t.primary));
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pbLp.topMargin = t.dp(14);
+        pbLp.bottomMargin = t.dp(10);
+        pb.setLayoutParams(pbLp);
+        box.addView(pb);
+
+        final TextView detailTv = new TextView(this);
+        detailTv.setText("正在连接目标设备…");
+        detailTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        detailTv.setTextColor(t.onSurfaceVariant);
+        box.addView(detailTv);
+
+        final AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Taildrop 发送到 " + target)
+                .setView(box)
+                .setCancelable(false)
+                .setNegativeButton("取消", null)
+                .create();
+        dialog.show();
+
+        final android.widget.Button cancelButton = dialog.getButton(DialogInterface.BUTTON_NEGATIVE);
+        if (cancelButton != null) {
+            cancelButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (cancelled.compareAndSet(false, true)) {
+                        cancelButton.setEnabled(false);
+                        cancelButton.setText("正在取消…");
+                        detailTv.setText("正在中止传输…");
+                        java.lang.Process p = activeProc.get();
+                        if (p != null) {
+                            try { p.destroyForcibly(); } catch (Throwable ignored) {}
+                        }
+                    }
+                }
+            });
+        }
+
         executor.execute(new Runnable() {
             @Override
             public void run() {
-                List<File> staged = null;
+                final int totalFiles = uris.size();
+                final String[] names = new String[totalFiles];
+                final long[] sizes = new long[totalFiles];
+                long sumBytes = 0L;
+                boolean allKnown = true;
+                for (int i = 0; i < totalFiles; i++) {
+                    Uri u = uris.get(i);
+                    names[i] = ShareUtils.queryDisplayName(MainActivity.this, u);
+                    sizes[i] = ShareUtils.queryFileSize(MainActivity.this, u);
+                    if (sizes[i] >= 0) {
+                        sumBytes += sizes[i];
+                    } else {
+                        allKnown = false;
+                    }
+                }
+                final long grandTotal = (allKnown && sumBytes > 0) ? sumBytes : -1L;
+                final long startNs = System.nanoTime();
+                long completedBytes = 0L;
                 String err = null;
+
                 try {
-                    staged = ShareUtils.stageUris(MainActivity.this, uris);
-                    RootShell.Result res = TailscaleClient.sendFiles(staged, target);
-                    if (!res.ok()) {
-                        err = res.combined();
-                        if (err.isEmpty()) err = "退出码 " + res.exitCode;
+                    for (int i = 0; i < totalFiles; i++) {
+                        if (cancelled.get()) break;
+                        final int idx = i;
+                        final String fname = names[i];
+                        final long fsize = sizes[i];
+                        final long baseBytes = completedBytes;
+
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                String prefix = totalFiles > 1 ? ("[" + (idx + 1) + "/" + totalFiles + "] ") : "";
+                                fileTv.setText(prefix + fname);
+                                if (grandTotal > 0 || fsize > 0) {
+                                    pb.setIndeterminate(false);
+                                }
+                                if (grandTotal > 0) {
+                                    int p = (int) Math.min(999L, (baseBytes * 1000L) / grandTotal);
+                                    pb.setProgress(p);
+                                    detailTv.setText(ShareUtils.formatBytes(baseBytes) + " / " + ShareUtils.formatBytes(grandTotal));
+                                } else if (fsize > 0) {
+                                    detailTv.setText("0 B / " + ShareUtils.formatBytes(fsize));
+                                } else {
+                                    pb.setIndeterminate(true);
+                                    detailTv.setText("正在流式传输…");
+                                }
+                            }
+                        });
+
+                        InputStream in = getContentResolver().openInputStream(uris.get(i));
+                        if (in == null) {
+                            err = "无法读取文件：" + fname;
+                            break;
+                        }
+                        final long[] lastWritten = new long[]{0L};
+                        RootShell.Result res;
+                        try (InputStream is = in) {
+                            res = TailscaleClient.sendStream(
+                                    fname,
+                                    is,
+                                    fsize,
+                                    target,
+                                    new RootShell.StreamProgressListener() {
+                                        @Override
+                                        public void onProgress(final long written, final long total, final double speed, final boolean finalizing) {
+                                            lastWritten[0] = written;
+                                            final long overallSent = baseBytes + written;
+                                            final double overallElapsed = Math.max(0.05, (System.nanoTime() - startNs) / 1e9);
+                                            final double overallSpeed = overallSent / overallElapsed;
+                                            final boolean isLast = (idx == totalFiles - 1);
+                                            mainHandler.post(new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    if (cancelled.get()) return;
+                                                    if (grandTotal > 0) {
+                                                        long clamped = Math.min(overallSent, grandTotal);
+                                                        int permille = (int) Math.min(999L, (clamped * 1000L) / grandTotal);
+                                                        int pct = (int) Math.min(99L, (clamped * 100L) / grandTotal);
+                                                        pb.setIndeterminate(false);
+                                                        pb.setProgress(finalizing && isLast ? Math.max(permille, 995) : permille);
+                                                        if (finalizing && isLast) {
+                                                            detailTv.setText("99%  |  " + ShareUtils.formatBytes(clamped)
+                                                                    + " / " + ShareUtils.formatBytes(grandTotal)
+                                                                    + "  |  等待对方确认落盘…");
+                                                        } else {
+                                                            double remainSec = overallSpeed > 1.0 ? ((grandTotal - clamped) / overallSpeed) : -1.0;
+                                                            detailTv.setText(pct + "%  |  " + ShareUtils.formatBytes(clamped)
+                                                                    + " / " + ShareUtils.formatBytes(grandTotal)
+                                                                    + "  |  " + ShareUtils.formatSpeed(overallSpeed)
+                                                                    + "  |  剩余 " + ShareUtils.formatDuration(remainSec));
+                                                        }
+                                                    } else if (fsize > 0) {
+                                                        long clamped = Math.min(written, fsize);
+                                                        int permille = (int) Math.min(999L, (clamped * 1000L) / fsize);
+                                                        int pct = (int) Math.min(99L, (clamped * 100L) / fsize);
+                                                        pb.setIndeterminate(false);
+                                                        pb.setProgress(finalizing ? Math.max(permille, 995) : permille);
+                                                        if (finalizing) {
+                                                            detailTv.setText(pct + "%  |  等待对方确认落盘…");
+                                                        } else {
+                                                            double remainSec = speed > 1.0 ? ((fsize - clamped) / speed) : -1.0;
+                                                            detailTv.setText(pct + "%  |  " + ShareUtils.formatBytes(clamped)
+                                                                    + " / " + ShareUtils.formatBytes(fsize)
+                                                                    + "  |  " + ShareUtils.formatSpeed(speed)
+                                                                    + "  |  剩余 " + ShareUtils.formatDuration(remainSec));
+                                                        }
+                                                    } else {
+                                                        pb.setIndeterminate(true);
+                                                        detailTv.setText(finalizing
+                                                                ? ("已发送 " + ShareUtils.formatBytes(overallSent) + "  |  等待对方确认落盘…")
+                                                                : ("已发送 " + ShareUtils.formatBytes(overallSent) + "  |  " + ShareUtils.formatSpeed(overallSpeed)));
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    },
+                                    cancelled,
+                                    activeProc
+                            );
+                        }
+                        if (cancelled.get()) break;
+                        if (!res.ok()) {
+                            err = res.combined();
+                            if (err.isEmpty()) err = "退出码 " + res.exitCode;
+                            break;
+                        }
+                        completedBytes += (fsize >= 0 ? fsize : lastWritten[0]);
                     }
                 } catch (Throwable e) {
-                    err = e.getMessage();
-                } finally {
-                    ShareUtils.cleanupStage(staged);
+                    if (!cancelled.get()) {
+                        err = e.getMessage();
+                        if (err == null || err.trim().isEmpty()) err = e.getClass().getSimpleName();
+                    }
                 }
+
                 final String finalErr = err;
+                final boolean wasCancelled = cancelled.get();
+                final long totalTransferred = completedBytes;
+                final double totalElapsed = Math.max(0.1, (System.nanoTime() - startNs) / 1e9);
+
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
                         setBusy(false);
-                        if (finalErr == null) {
+                        if (!isFinishing() && !isDestroyed() && dialog.isShowing()) {
+                            dialog.dismiss();
+                        }
+                        if (wasCancelled) {
+                            Toast.makeText(MainActivity.this, "已取消发送", Toast.LENGTH_SHORT).show();
+                        } else if (finalErr == null) {
                             RecentTargets.record(MainActivity.this, target);
                             selectedDropTarget = target;
                             if (currentTab == TAB_DROP) renderCurrentTab();
-                            Toast.makeText(MainActivity.this, "已发送到 " + target + "！", Toast.LENGTH_LONG).show();
+                            String summary = "已发送 " + totalFiles + " 个文件到 " + target
+                                    + "（" + ShareUtils.formatBytes(totalTransferred)
+                                    + "，耗时 " + ShareUtils.formatDuration(totalElapsed) + "）";
+                            Toast.makeText(MainActivity.this, summary, Toast.LENGTH_LONG).show();
                         } else {
-                            Toast.makeText(MainActivity.this, "发送失败：" + finalErr, Toast.LENGTH_LONG).show();
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("Taildrop 发送失败")
+                                    .setMessage(finalErr)
+                                    .setPositiveButton("知道了", null)
+                                    .show();
                         }
                     }
                 });
@@ -1297,6 +1502,103 @@ public final class MainActivity extends Activity {
             adbCard.addView(addTileBtn);
         }
         contentContainer.addView(adbCard);
+
+        // 0.5) MagicDNS Hosts Card (Zero resident process)
+        contentContainer.addView(t.sectionHeader(this, "MagicDNS 域名解析（Hosts）"));
+        LinearLayout mdnsCard = t.card(this, t.surfaceContainerLow, 22f, 16, 16);
+        LinearLayout.LayoutParams mdnsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mdnsLp.bottomMargin = t.dp(12);
+        mdnsCard.setLayoutParams(mdnsLp);
+
+        LinearLayout mdnsHead = new LinearLayout(this);
+        mdnsHead.setOrientation(LinearLayout.HORIZONTAL);
+        mdnsHead.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView mdnsTitle = new TextView(this);
+        mdnsTitle.setText(magicDnsStatus.mounted ? "MagicDNS 名称解析已生效"
+                : (magicDnsStatus.configEnabled ? "MagicDNS 名称解析待同步" : "MagicDNS 名称解析已停用"));
+        mdnsTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        mdnsTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        mdnsTitle.setTextColor(t.onSurface);
+        mdnsTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        mdnsHead.addView(mdnsTitle);
+
+        String mdnsBadgeTxt;
+        int mdnsBadgeBg;
+        int mdnsBadgeFg;
+        if (magicDnsStatus.acceptDns) {
+            mdnsBadgeTxt = "系统接管";
+            mdnsBadgeBg = t.surfaceContainerHigh;
+            mdnsBadgeFg = t.onSurfaceVariant;
+        } else if (!magicDnsStatus.configEnabled) {
+            mdnsBadgeTxt = "已停用";
+            mdnsBadgeBg = t.surfaceContainerHigh;
+            mdnsBadgeFg = t.onSurfaceVariant;
+        } else if (magicDnsStatus.mounted) {
+            mdnsBadgeTxt = "已挂载";
+            mdnsBadgeBg = t.greenBg;
+            mdnsBadgeFg = t.greenFg;
+        } else {
+            mdnsBadgeTxt = "未挂载";
+            mdnsBadgeBg = t.amberBg;
+            mdnsBadgeFg = t.amberFg;
+        }
+        mdnsHead.addView(t.badge(this, mdnsBadgeTxt, mdnsBadgeBg, mdnsBadgeFg));
+        mdnsCard.addView(mdnsHead);
+
+        StringBuilder mdnsInfo = new StringBuilder();
+        if (!snapshot.magicDnsSuffix.isEmpty()) {
+            mdnsInfo.append("域名后缀：*.").append(snapshot.magicDnsSuffix);
+        } else {
+            mdnsInfo.append("域名后缀：登录后自动获取");
+        }
+        mdnsInfo.append("\n当前映射：").append(magicDnsStatus.mounted
+                ? (magicDnsStatus.entryCount + " 台设备（支持完整 .ts.net 域名与短主机名）")
+                : "未挂载到全局 /system/etc/hosts");
+        mdnsInfo.append("\n机制：按需一次性同步，无常驻后台进程、不额外耗电。若浏览器开启强制安全 DNS（DoH），会绕过系统 hosts。");
+        TextView mdnsDesc = new TextView(this);
+        mdnsDesc.setText(mdnsInfo.toString());
+        mdnsDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        mdnsDesc.setTextColor(t.onSurfaceVariant);
+        mdnsDesc.setLineSpacing(t.dp(2), 1f);
+        mdnsDesc.setPadding(0, t.dp(8), 0, 0);
+        mdnsCard.addView(mdnsDesc);
+
+        if (snapshot.rootAvailable && !magicDnsStatus.acceptDns) {
+            LinearLayout mdnsBtns = new LinearLayout(this);
+            mdnsBtns.setOrientation(LinearLayout.HORIZONTAL);
+            mdnsBtns.setPadding(0, t.dp(12), 0, 0);
+
+            TextView syncBtn = t.pillButton(this, "立即同步", t.primaryContainer, t.onPrimaryContainer, false);
+            syncBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            syncBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    syncMagicDnsAsync();
+                }
+            });
+            mdnsBtns.addView(syncBtn);
+            mdnsBtns.addView(t.spacer(this, 8, 1));
+
+            TextView toggleBtn = t.pillButton(
+                    this,
+                    magicDnsStatus.configEnabled ? "停用并卸载" : "开启映射",
+                    magicDnsStatus.configEnabled ? t.surfaceContainer : t.primary,
+                    magicDnsStatus.configEnabled ? t.onSurface : t.onPrimary,
+                    false
+            );
+            toggleBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            toggleBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    toggleMagicDnsAsync(!magicDnsStatus.configEnabled);
+                }
+            });
+            mdnsBtns.addView(toggleBtn);
+            mdnsCard.addView(mdnsBtns);
+        }
+        contentContainer.addView(mdnsCard);
 
         // 1) Exit Node Card
         contentContainer.addView(t.sectionHeader(this, "Exit Node 出口节点"));
@@ -1932,14 +2234,63 @@ public final class MainActivity extends Activity {
             public void run() {
                 action.run();
                 final TailscaleModels.StatusSnapshot s = TailscaleClient.fetchStatus();
+                final MagicDnsHosts.Status mdns = s.rootAvailable
+                        ? MagicDnsHosts.syncAndFetchStatus(s.daemonRunning, s.backendState)
+                        : new MagicDnsHosts.Status();
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
                         snapshot = s;
+                        magicDnsStatus = mdns;
                         ensureSelectedDropTarget();
                         updateTopSubtitle();
                         setBusy(false);
                         renderCurrentTab();
+                    }
+                });
+            }
+        });
+    }
+
+    private void syncMagicDnsAsync() {
+        setBusy(true);
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final MagicDnsHosts.Status st = MagicDnsHosts.syncNow();
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        magicDnsStatus = st;
+                        setBusy(false);
+                        if (currentTab == TAB_NETWORK) renderCurrentTab();
+                        if (st.mounted) {
+                            Toast.makeText(MainActivity.this, "MagicDNS Hosts 已同步（" + st.entryCount + " 台设备）", Toast.LENGTH_SHORT).show();
+                        } else {
+                            Toast.makeText(MainActivity.this, "同步未完成：" + st.errorMessage, Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void toggleMagicDnsAsync(final boolean enable) {
+        setBusy(true);
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final MagicDnsHosts.Status st = MagicDnsHosts.setEnabled(enable, snapshot.daemonRunning, snapshot.backendState);
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        magicDnsStatus = st;
+                        setBusy(false);
+                        if (currentTab == TAB_NETWORK) renderCurrentTab();
+                        Toast.makeText(MainActivity.this,
+                                enable ? (st.mounted ? "已开启 MagicDNS 解析（" + st.entryCount + " 台设备）" : "已保存开启设置，服务运行后生效")
+                                       : "已停用并卸载 MagicDNS Hosts 映射",
+                                Toast.LENGTH_SHORT).show();
                     }
                 });
             }

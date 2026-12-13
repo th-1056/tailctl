@@ -15,6 +15,7 @@ TAILDROP_ENABLED=1
 ACCEPT_ROUTES=false
 ACCEPT_DNS=false
 ENABLE_SSH=false
+MAGICDNS_HOSTS=1
 
 mkdir -p "$DATA_DIR/cache" "$RUN_DIR" "$LOG_DIR"
 
@@ -76,6 +77,15 @@ fi
   --accept-dns="${ACCEPT_DNS:-false}" \
   --ssh="${ENABLE_SSH:-false}" \
   </dev/null >>"$LOG_DIR/up.log" 2>&1 &
+
+# MagicDNS names for Android apps: once logged in, bind-mount a tailnet hosts file over
+# /system/etc/hosts in PID 1's mount namespace (one-shot, exits immediately; no resident loop).
+if [ "${MAGICDNS_HOSTS:-1}" = "1" ] && [ "${ACCEPT_DNS:-false}" != "true" ]; then
+  if [ -f "$MODDIR/magicdns-hosts.sh" ]; then
+    sh "$MODDIR/magicdns-hosts.sh" "$BIN/tailscale" "$SOCK" boot </dev/null >>"$LOG_DIR/magicdns.log" 2>&1 &
+    echo "$!" > "$RUN_DIR/magicdns.pid"
+  fi
+fi
 
 # Start Taildrop auto-receiver loop (wait until BackendState is Running to avoid log spam before login)
 if [ "${TAILDROP_ENABLED:-1}" = "1" ]; then

@@ -2,6 +2,7 @@ package com.aiprojects.tailctl;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
@@ -19,12 +20,15 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.File;
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * System Share Sheet receiver: sends shared files or plain text directly via Taildrop
@@ -42,7 +46,12 @@ public final class ShareSendActivity extends Activity {
     private LinearLayout peerContainer;
     private TextView statusLabel;
     private ProgressBar progressBar;
+    private ProgressBar transferBar;
+    private TextView transferDetail;
+    private TextView cancelBtn;
     private boolean sending = false;
+    private final AtomicBoolean cancelled = new AtomicBoolean(false);
+    private final AtomicReference<java.lang.Process> activeProc = new AtomicReference<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -129,6 +138,27 @@ public final class ShareSendActivity extends Activity {
         progressRow.addView(statusLabel);
         card.addView(progressRow);
 
+        transferBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        transferBar.setMax(1000);
+        transferBar.setIndeterminate(true);
+        transferBar.setProgressTintList(ColorStateList.valueOf(t.primary));
+        transferBar.setIndeterminateTintList(ColorStateList.valueOf(t.primary));
+        LinearLayout.LayoutParams tbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        tbLp.topMargin = t.dp(10);
+        transferBar.setLayoutParams(tbLp);
+        transferBar.setVisibility(View.GONE);
+        card.addView(transferBar);
+
+        transferDetail = new TextView(this);
+        transferDetail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        transferDetail.setTextColor(t.onSurfaceVariant);
+        transferDetail.setPadding(0, t.dp(4), 0, 0);
+        transferDetail.setVisibility(View.GONE);
+        card.addView(transferDetail);
+
         ScrollView scroll = new ScrollView(this);
         LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -142,7 +172,7 @@ public final class ShareSendActivity extends Activity {
         scroll.addView(peerContainer);
         card.addView(scroll);
 
-        TextView cancelBtn = t.pillButton(this, "取消", t.surfaceContainerHigh, t.onSurface, false);
+        cancelBtn = t.pillButton(this, "取消", t.surfaceContainerHigh, t.onSurface, false);
         LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -152,7 +182,16 @@ public final class ShareSendActivity extends Activity {
         cancelBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (!sending) finish();
+                if (!sending) {
+                    finish();
+                } else if (cancelled.compareAndSet(false, true)) {
+                    cancelBtn.setText("正在取消…");
+                    statusLabel.setText("正在中止传输…");
+                    java.lang.Process p = activeProc.get();
+                    if (p != null) {
+                        try { p.destroyForcibly(); } catch (Throwable ignored) {}
+                    }
+                }
             }
         });
         card.addView(cancelBtn);
@@ -255,42 +294,190 @@ public final class ShareSendActivity extends Activity {
 
     private void sendToPeer(final String targetHost) {
         sending = true;
+        cancelled.set(false);
         progressBar.setVisibility(View.VISIBLE);
+        transferBar.setIndeterminate(true);
+        transferBar.setProgress(0);
+        transferBar.setVisibility(View.VISIBLE);
+        transferDetail.setText("正在准备文件…");
+        transferDetail.setVisibility(View.VISIBLE);
         statusLabel.setText("正在发送到 " + targetHost + "…");
+        cancelBtn.setText("取消发送");
         peerContainer.setAlpha(0.45f);
 
         executor.execute(new Runnable() {
             @Override
             public void run() {
-                List<File> staged = null;
+                final long startNs = System.nanoTime();
+                long completedBytes = 0L;
                 String error = null;
+
                 try {
                     if (!incomingUris.isEmpty()) {
-                        staged = ShareUtils.stageUris(ShareSendActivity.this, incomingUris);
+                        final int totalFiles = incomingUris.size();
+                        final String[] names = new String[totalFiles];
+                        final long[] sizes = new long[totalFiles];
+                        long sumBytes = 0L;
+                        boolean allKnown = true;
+                        for (int i = 0; i < totalFiles; i++) {
+                            Uri u = incomingUris.get(i);
+                            names[i] = ShareUtils.queryDisplayName(ShareSendActivity.this, u);
+                            sizes[i] = ShareUtils.queryFileSize(ShareSendActivity.this, u);
+                            if (sizes[i] >= 0) {
+                                sumBytes += sizes[i];
+                            } else {
+                                allKnown = false;
+                            }
+                        }
+                        final long grandTotal = (allKnown && sumBytes > 0) ? sumBytes : -1L;
+
+                        for (int i = 0; i < totalFiles; i++) {
+                            if (cancelled.get()) break;
+                            final int idx = i;
+                            final String fname = names[i];
+                            final long fsize = sizes[i];
+                            final long baseBytes = completedBytes;
+
+                            mainHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    String prefix = totalFiles > 1 ? ("[" + (idx + 1) + "/" + totalFiles + "] ") : "";
+                                    statusLabel.setText("发送到 " + targetHost + "：" + prefix + fname);
+                                    if (grandTotal > 0 || fsize > 0) {
+                                        transferBar.setIndeterminate(false);
+                                    }
+                                    if (grandTotal > 0) {
+                                        transferBar.setProgress((int) Math.min(999L, (baseBytes * 1000L) / grandTotal));
+                                        transferDetail.setText(ShareUtils.formatBytes(baseBytes) + " / " + ShareUtils.formatBytes(grandTotal));
+                                    } else if (fsize > 0) {
+                                        transferDetail.setText("0 B / " + ShareUtils.formatBytes(fsize));
+                                    } else {
+                                        transferBar.setIndeterminate(true);
+                                        transferDetail.setText("正在流式传输…");
+                                    }
+                                }
+                            });
+
+                            InputStream in = getContentResolver().openInputStream(incomingUris.get(i));
+                            if (in == null) {
+                                error = "无法读取文件：" + fname;
+                                break;
+                            }
+                            final long[] lastWritten = new long[]{0L};
+                            RootShell.Result res;
+                            try (InputStream is = in) {
+                                res = TailscaleClient.sendStream(
+                                        fname,
+                                        is,
+                                        fsize,
+                                        targetHost,
+                                        new RootShell.StreamProgressListener() {
+                                            @Override
+                                            public void onProgress(final long written, final long total, final double speed, final boolean finalizing) {
+                                                lastWritten[0] = written;
+                                                final long overallSent = baseBytes + written;
+                                                final double overallElapsed = Math.max(0.05, (System.nanoTime() - startNs) / 1e9);
+                                                final double overallSpeed = overallSent / overallElapsed;
+                                                final boolean isLast = (idx == totalFiles - 1);
+                                                mainHandler.post(new Runnable() {
+                                                    @Override
+                                                    public void run() {
+                                                        if (cancelled.get()) return;
+                                                        if (grandTotal > 0) {
+                                                            long clamped = Math.min(overallSent, grandTotal);
+                                                            int permille = (int) Math.min(999L, (clamped * 1000L) / grandTotal);
+                                                            int pct = (int) Math.min(99L, (clamped * 100L) / grandTotal);
+                                                            transferBar.setIndeterminate(false);
+                                                            transferBar.setProgress(finalizing && isLast ? Math.max(permille, 995) : permille);
+                                                            if (finalizing && isLast) {
+                                                                transferDetail.setText("99%  |  " + ShareUtils.formatBytes(clamped)
+                                                                        + " / " + ShareUtils.formatBytes(grandTotal)
+                                                                        + "  |  等待对方确认落盘…");
+                                                            } else {
+                                                                double remainSec = overallSpeed > 1.0 ? ((grandTotal - clamped) / overallSpeed) : -1.0;
+                                                                transferDetail.setText(pct + "%  |  " + ShareUtils.formatBytes(clamped)
+                                                                        + " / " + ShareUtils.formatBytes(grandTotal)
+                                                                        + "  |  " + ShareUtils.formatSpeed(overallSpeed)
+                                                                        + "  |  剩余 " + ShareUtils.formatDuration(remainSec));
+                                                            }
+                                                        } else if (fsize > 0) {
+                                                            long clamped = Math.min(written, fsize);
+                                                            int permille = (int) Math.min(999L, (clamped * 1000L) / fsize);
+                                                            int pct = (int) Math.min(99L, (clamped * 100L) / fsize);
+                                                            transferBar.setIndeterminate(false);
+                                                            transferBar.setProgress(finalizing ? Math.max(permille, 995) : permille);
+                                                            transferDetail.setText(finalizing
+                                                                    ? (pct + "%  |  等待对方确认落盘…")
+                                                                    : (pct + "%  |  " + ShareUtils.formatBytes(clamped)
+                                                                            + " / " + ShareUtils.formatBytes(fsize)
+                                                                            + "  |  " + ShareUtils.formatSpeed(speed)));
+                                                        } else {
+                                                            transferBar.setIndeterminate(true);
+                                                            transferDetail.setText(finalizing
+                                                                    ? ("已发送 " + ShareUtils.formatBytes(overallSent) + "  |  等待对方确认落盘…")
+                                                                    : ("已发送 " + ShareUtils.formatBytes(overallSent) + "  |  " + ShareUtils.formatSpeed(overallSpeed)));
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        },
+                                        cancelled,
+                                        activeProc
+                                );
+                            }
+                            if (cancelled.get()) break;
+                            if (!res.ok()) {
+                                error = res.combined();
+                                if (error.isEmpty()) error = "发送失败（退出码 " + res.exitCode + "）";
+                                break;
+                            }
+                            completedBytes += (fsize >= 0 ? fsize : lastWritten[0]);
+                        }
                     } else {
-                        staged = Collections.singletonList(ShareUtils.stagePlainText(ShareSendActivity.this, incomingText));
-                    }
-                    RootShell.Result res = TailscaleClient.sendFiles(staged, targetHost);
-                    if (!res.ok()) {
-                        error = res.combined();
-                        if (error.isEmpty()) error = "发送失败（退出码 " + res.exitCode + "）";
+                        byte[] data = incomingText.getBytes(StandardCharsets.UTF_8);
+                        String txtName = "shared_text_" + System.currentTimeMillis() + ".txt";
+                        try (InputStream is = new ByteArrayInputStream(data)) {
+                            RootShell.Result res = TailscaleClient.sendStream(
+                                    txtName, is, data.length, targetHost, null, cancelled, activeProc);
+                            if (!cancelled.get() && !res.ok()) {
+                                error = res.combined();
+                                if (error.isEmpty()) error = "发送失败（退出码 " + res.exitCode + "）";
+                            }
+                        }
+                        completedBytes = data.length;
                     }
                 } catch (Throwable e) {
-                    error = e.getMessage();
-                } finally {
-                    ShareUtils.cleanupStage(staged);
+                    if (!cancelled.get()) {
+                        error = e.getMessage();
+                        if (error == null || error.trim().isEmpty()) error = e.getClass().getSimpleName();
+                    }
                 }
 
                 final String finalError = error;
+                final boolean wasCancelled = cancelled.get();
+                final long totalTransferred = completedBytes;
+                final double totalElapsed = Math.max(0.1, (System.nanoTime() - startNs) / 1e9);
+
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
                         sending = false;
                         progressBar.setVisibility(View.GONE);
+                        transferBar.setVisibility(View.GONE);
+                        transferDetail.setVisibility(View.GONE);
                         peerContainer.setAlpha(1f);
-                        if (finalError == null) {
+                        cancelBtn.setText("取消");
+                        if (wasCancelled) {
+                            statusLabel.setText("已取消发送，可重新选择设备：");
+                            Toast.makeText(ShareSendActivity.this, "已取消发送", Toast.LENGTH_SHORT).show();
+                        } else if (finalError == null) {
                             RecentTargets.record(ShareSendActivity.this, targetHost);
-                            Toast.makeText(ShareSendActivity.this, "已通过 Taildrop 发送到 " + targetHost, Toast.LENGTH_LONG).show();
+                            Toast.makeText(
+                                    ShareSendActivity.this,
+                                    "已发送到 " + targetHost + "（" + ShareUtils.formatBytes(totalTransferred)
+                                            + "，耗时 " + ShareUtils.formatDuration(totalElapsed) + "）",
+                                    Toast.LENGTH_LONG
+                            ).show();
                             finish();
                         } else {
                             statusLabel.setText("发送失败：" + finalError);
@@ -304,6 +491,11 @@ public final class ShareSendActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        cancelled.set(true);
+        java.lang.Process p = activeProc.get();
+        if (p != null) {
+            try { p.destroyForcibly(); } catch (Throwable ignored) {}
+        }
         super.onDestroy();
         executor.shutdownNow();
     }

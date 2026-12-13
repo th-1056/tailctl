@@ -4,11 +4,14 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Controller for the Magisk / KernelSU / SukiSU / APatch tailscale-daemon module
@@ -199,7 +202,9 @@ public final class TailscaleClient {
     }
 
     public static RootShell.Result stopDaemon() {
-        return RootShell.run(STOP_SH, 10);
+        RootShell.Result r = RootShell.run(STOP_SH, 10);
+        MagicDnsHosts.unmountOnly();
+        return r;
     }
 
     public static RootShell.Result restartDaemon() {
@@ -220,7 +225,29 @@ public final class TailscaleClient {
             cmd.append(' ').append(RootShell.quote(f.getAbsolutePath()));
         }
         cmd.append(' ').append(RootShell.quote(targetHost + ":"));
-        return RootShell.run(cmd.toString(), 120);
+        return RootShell.run(cmd.toString(), 0);
+    }
+
+    /**
+     * Streams a single file directly from an InputStream into `tailscale file cp --name <name> - <target>:`
+     * without copying to app cache and without any timeout limit.
+     */
+    public static RootShell.Result sendStream(
+            String fileName,
+            InputStream dataIn,
+            long totalBytes,
+            String targetHost,
+            RootShell.StreamProgressListener listener,
+            AtomicBoolean cancelled,
+            AtomicReference<Process> activeProc) {
+        if (dataIn == null) {
+            return new RootShell.Result(1, "", "无法读取文件数据流");
+        }
+        String safeName = (fileName == null || fileName.trim().isEmpty())
+                ? ("file_" + System.currentTimeMillis())
+                : fileName.replace('/', '_').replace('\\', '_');
+        String cmd = tsCmd() + " file cp --name " + RootShell.quote(safeName) + " - " + RootShell.quote(targetHost + ":");
+        return RootShell.runWithInputStream(cmd, dataIn, totalBytes, listener, cancelled, activeProc);
     }
 
     public static List<TailscaleModels.ReceivedFile> listReceivedFiles() {

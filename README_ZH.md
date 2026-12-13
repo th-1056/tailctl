@@ -20,9 +20,10 @@ Android 系统同一时间只允许一个应用占用 `VpnService`。对于日�
    - 零第三方依赖，纯原生 Android SDK 编写，支持 Android 12+ 壁纸动态取色与深浅色自适应。
    - 完全不碰系统 `VpnService`，通过 Root 访问 `tailscaled` 的 Unix Socket 完成全部控制。
    - **设备页**：本机状态卡片、一键启停/重启守护进程、一键复制 IPv4/MagicDNS、Tailnet 节点列表（在线状态、P2P/DERP 链路、流量统计）与内置 `tailscale ping`。
-   - **传文件页 + 系统分享菜单**：目标设备列表采用竖向展开并自动置顶最近使用的前 3 台设备（主界面与系统分享菜单共享排序）；支持在相册、文件管理器、聊天软件中直接点击 **「分享 → 通过 TailCtl 发送」** 传单文件、多文件或纯文本，并支持查看、直接打开、转发或删除 `/sdcard/Download/Taildrop` 中的已收文件（无需授予「所有文件访问权限」）。
+   - **传文件页 + 系统分享菜单**：目标设备列表采用竖向展开并自动置顶最近使用的前 3 台设备（主界面与系统分享菜单共享排序）；采用零缓存流式传输，支持大文件无超时发送并实时显示进度条、百分比、速率（MB/s）、预计剩余时间与取消按钮；支持在相册、文件管理器、聊天软件中直接点击 **「分享 → 通过 TailCtl 发送」** 传单文件、多文件或纯文本，并支持查看、直接打开、转发或删除 `/sdcard/Download/Taildrop` 中的已收文件（无需授予「所有文件访问权限」）。
    - **网络页 + 控制中心快捷磁贴**：
      - **Tailscale 按需无线 ADB（含系统控制中心快捷磁贴）**：内置跨机型控制脚本（自动初始化至 `/data/adb/tailscale/adb/`，支持 Android 8–16 端口与防火墙兼容探测），默认关闭、按需开启。开启时先挂载 IPv4/IPv6 防火墙白名单（仅放行 `tailscale0` 上勾选的指定电脑或 Tailnet 网段，其他网卡及本机回环一律丢弃），再启用运行态 `service.adb.tcp.port`（支持非标准端口如 `25555`、自动关闭倒计时，以及免数据线导入电脑 `adbkey.pub` 公钥）；Wi-Fi / 5G 蜂窝与代理共存环境下均可直连，关闭后零监听、零防火墙残留。
+     - **MagicDNS 域名解析（Hosts 映射，零常驻进程）**：在 `ACCEPT_DNS=false` 且未开启代理软件的环境下，将 Tailnet 节点写入 `/data/adb/tailscale/hosts` 并在 PID 1 全局挂载命名空间内 bind mount 至 `/system/etc/hosts`，让浏览器和任意 App 都能解析 `<机器名>.<tailnet>.ts.net` 与短主机名。开机登录后运行一次即退出，打开或刷新 TailCtl 时自动增量同步（并在「网络」页提供开关与一键同步），无常驻轮询、不耗电，兼容 AdAway 等已有 systemless hosts 模块。
      - Exit Node 出口节点一键切换、账号与授权链接管理（登录/登出）、一键 `tailscale netcheck` 诊断。
    - **日志页**：实时查看/复制/清空 `tailscaled`、`taildrop`、`up` 日志，以及 `tailscale0`、`ip rule`、无线 ADB 防火墙计数与进程状态。
 
@@ -103,7 +104,10 @@ TAILDROP_ENABLED=1                 # 1 开启自动接收 Taildrop，0 关闭
 ACCEPT_ROUTES=false
 ACCEPT_DNS=false
 ENABLE_SSH=false
+MAGICDNS_HOSTS=1                   # 1 让所有 App 通过 hosts 映射解析 MagicDNS 名字（见下）
 ```
+
+**Android 上的 MagicDNS 域名解析**：当 `ACCEPT_DNS=false` 时，Android 仍通过 `netd` 向运营商或 Wi-Fi DNS 发起查询，对 `<机器名>.<tailnet>.ts.net` 会返回 `NXDOMAIN`。启用 `MAGICDNS_HOSTS=1` 后，模块会将 Tailnet 全部节点写入 `/data/adb/tailscale/hosts`，并在 PID 1 全局挂载命名空间里 bind mount 到 `/system/etc/hosts`（`netd` 查询上游 DNS 前会优先读取该文件）。守护进程启动登录成功后仅运行一次即退出，不常驻、不耗电；后续新增或改名设备时，打开或刷新 TailCtl（或在「网络」页点击「立即同步」）即可就地更新。该映射不改动 `/system` 分区，保留底层的 AdAway 等 systemless hosts 规则，停用或停止服务时仅卸载本模块挂载层。浏览器若开启强制安全 DNS（DoH），会绕过系统 hosts，关闭或排除 `*.ts.net` 即可。
 
 ---
 

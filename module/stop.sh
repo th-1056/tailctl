@@ -13,6 +13,17 @@ if [ -f "$RUN_DIR/taildrop.pid" ]; then
 fi
 pkill -f "tailscale --socket=$RUN_DIR/tailscaled.sock file get" 2>/dev/null || true
 
+if [ -f "$RUN_DIR/magicdns.pid" ]; then
+  kill "$(cat "$RUN_DIR/magicdns.pid")" 2>/dev/null || true
+  rm -f "$RUN_DIR/magicdns.pid"
+fi
+MODDIR="${0%/*}"
+if [ -f "$MODDIR/magicdns-hosts.sh" ]; then
+  sh "$MODDIR/magicdns-hosts.sh" "" "" off >/dev/null 2>&1 || true
+elif [ -f "$DATA_DIR/magicdns-hosts.sh" ]; then
+  sh "$DATA_DIR/magicdns-hosts.sh" "" "" off >/dev/null 2>&1 || true
+fi
+
 if [ -f "$RUN_DIR/tailscaled.pid" ]; then
   kill "$(cat "$RUN_DIR/tailscaled.pid")" 2>/dev/null || true
   rm -f "$RUN_DIR/tailscaled.pid"
