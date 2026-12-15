@@ -26,6 +26,7 @@ set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/start.sh" 0 0 0755
 set_perm "$MODPATH/stop.sh" 0 0 0755
 set_perm "$MODPATH/magicdns-hosts.sh" 0 0 0755
+set_perm "$MODPATH/sleepguard.sh" 0 0 0755
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
 
 DATA_DIR="/data/adb/tailscale"
@@ -43,6 +44,16 @@ ACCEPT_ROUTES=false
 ACCEPT_DNS=false
 ENABLE_SSH=false
 MAGICDNS_HOSTS=1
+# 1 = start tailscaled at boot, 0 = only on demand (TailCtl app / Control Center tile)
+AUTOSTART_ON_BOOT=1
+# 1 = freeze tailscaled while the screen is off (no CPU, timers or cellular packets)
+SLEEP_GUARD=1
+SLEEP_DELAY_SEC=20
+SLEEP_SKIP_CHARGING=1
+# Where tailscaled's own packets jump from pref 5200 (10000 = Android rules, 16000 = skip a proxy VPN at 13000)
+POLICY_GOTO_PREF=10000
+# 1 = do not upload tailscaled logs to Tailscale
+TS_NO_LOGS=1
 EOF
   chmod 644 "$DATA_DIR/config.env"
   ui_print "- Created default config: $DATA_DIR/config.env"

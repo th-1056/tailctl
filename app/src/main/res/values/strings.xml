@@ -3,4 +3,5 @@
     <string name="app_name">TailCtl</string>
     <string name="share_label">通过 TailCtl 发送</string>
     <string name="tile_wireless_adb">Tailscale ADB</string>
+    <string name="tile_tailscale">Tailscale</string>
 </resources>

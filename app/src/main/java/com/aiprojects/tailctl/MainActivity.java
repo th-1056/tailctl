@@ -74,6 +74,7 @@ public final class MainActivity extends Activity {
     private TailscaleModels.StatusSnapshot snapshot = new TailscaleModels.StatusSnapshot();
     private WirelessAdbController.AdbStatus adbStatus = new WirelessAdbController.AdbStatus();
     private MagicDnsHosts.Status magicDnsStatus = new MagicDnsHosts.Status();
+    private TailscaleConfig.Flags cfgFlags = new TailscaleConfig.Flags();
     private List<TailscaleModels.ReceivedFile> receivedFiles = new ArrayList<>();
     private final Map<String, String> pingCache = new HashMap<>();
     private String selectedDropTarget = "";
@@ -299,6 +300,7 @@ public final class MainActivity extends Activity {
                 final MagicDnsHosts.Status mdns = s.rootAvailable
                         ? MagicDnsHosts.syncAndFetchStatus(s.daemonRunning, s.backendState)
                         : new MagicDnsHosts.Status();
+                final TailscaleConfig.Flags flags = s.rootAvailable ? TailscaleConfig.fetch() : new TailscaleConfig.Flags();
                 final List<TailscaleModels.ReceivedFile> files = reloadFiles ? TailscaleClient.listReceivedFiles() : null;
                 final String log = reloadLogs ? TailscaleClient.readLog(activeLogKey) : null;
 
@@ -308,6 +310,8 @@ public final class MainActivity extends Activity {
                         snapshot = s;
                         adbStatus = adb;
                         magicDnsStatus = mdns;
+                        cfgFlags = flags;
+                        TailscaleTileService.requestSync(MainActivity.this);
                         if (files != null) receivedFiles = files;
                         if (log != null) activeLogText = log;
                         ensureSelectedDropTarget();
@@ -1600,6 +1604,67 @@ public final class MainActivity extends Activity {
         }
         contentContainer.addView(mdnsCard);
 
+        // 0.75) Power card: screen-off sleep, boot autostart, Control Center tile
+        contentContainer.addView(t.sectionHeader(this, "省电与启动"));
+        LinearLayout pwrCard = t.card(this, t.surfaceContainerLow, 22f, 16, 16);
+        LinearLayout.LayoutParams pwrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pwrLp.bottomMargin = t.dp(12);
+        pwrCard.setLayoutParams(pwrLp);
+
+        TextView pwrInfo = new TextView(this);
+        pwrInfo.setText("息屏休眠：息屏约 20 秒后冻结 tailscaled（零 CPU、零定时器、零蜂窝数据包），亮屏立即解冻。无线 ADB 开启、充电、或 tailscale0 上有传输时不休眠。休眠期间本机在 Tailnet 中显示离线，电脑发来的 Taildrop 需亮屏后才能接收。" +
+                (cfgFlags.scriptPresent ? (cfgFlags.frozen ? "\n当前：已冻结" : (cfgFlags.watcherRunning ? "\n当前：监听中" : "\n当前：未运行")) : "\n当前模块较旧，请刷入新版 tailscale-daemon 模块后生效"));
+        pwrInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        pwrInfo.setTextColor(t.onSurfaceVariant);
+        pwrInfo.setLineSpacing(t.dp(2), 1f);
+        pwrCard.addView(pwrInfo);
+
+        LinearLayout pwrBtns = new LinearLayout(this);
+        pwrBtns.setOrientation(LinearLayout.HORIZONTAL);
+        pwrBtns.setPadding(0, t.dp(12), 0, 0);
+
+        TextView sleepBtn = t.pillButton(this, cfgFlags.sleepGuard ? "息屏休眠：开" : "息屏休眠：关",
+                cfgFlags.sleepGuard ? t.primaryContainer : t.surfaceContainer,
+                cfgFlags.sleepGuard ? t.onPrimaryContainer : t.onSurface, false);
+        sleepBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        sleepBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleConfigAsync(true, !cfgFlags.sleepGuard);
+            }
+        });
+        pwrBtns.addView(sleepBtn);
+        pwrBtns.addView(t.spacer(this, 8, 1));
+
+        TextView autoBtn = t.pillButton(this, cfgFlags.autostartOnBoot ? "开机自启：开" : "开机自启：关",
+                cfgFlags.autostartOnBoot ? t.primaryContainer : t.surfaceContainer,
+                cfgFlags.autostartOnBoot ? t.onPrimaryContainer : t.onSurface, false);
+        autoBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        autoBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleConfigAsync(false, !cfgFlags.autostartOnBoot);
+            }
+        });
+        pwrBtns.addView(autoBtn);
+        pwrCard.addView(pwrBtns);
+
+        TextView addTsTile = t.pillButton(this, "添加 Tailscale 快捷开关到控制中心", t.surfaceContainer, t.onSurface, false);
+        LinearLayout.LayoutParams tsTileLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tsTileLp.topMargin = t.dp(8);
+        addTsTile.setLayoutParams(tsTileLp);
+        addTsTile.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        addTsTile.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                requestAddTile(TailscaleTileService.class, R.string.tile_tailscale, R.drawable.ic_tile_tailscale);
+            }
+        });
+        pwrCard.addView(addTsTile);
+        contentContainer.addView(pwrCard);
+
         // 1) Exit Node Card
         contentContainer.addView(t.sectionHeader(this, "Exit Node 出口节点"));
         LinearLayout exitCard = t.card(this, t.surfaceContainerLow, 22f, 16, 16);
@@ -1953,15 +2018,43 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void toggleConfigAsync(final boolean sleepGuard, final boolean enable) {
+        setBusy(true);
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                if (sleepGuard) TailscaleConfig.setSleepGuard(enable);
+                else TailscaleConfig.setAutostart(enable);
+                final TailscaleConfig.Flags f = TailscaleConfig.fetch();
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        cfgFlags = f;
+                        setBusy(false);
+                        if (currentTab == TAB_NETWORK) renderCurrentTab();
+                        Toast.makeText(MainActivity.this,
+                                (sleepGuard ? "息屏休眠" : "开机自启") + (enable ? "已开启" : "已关闭"),
+                                Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        });
+    }
+
     private void requestAddWirelessAdbTile() {
+        requestAddTile(WirelessAdbTileService.class, R.string.tile_wireless_adb, R.drawable.ic_tile_adb);
+    }
+
+    private void requestAddTile(Class<?> serviceClass, int labelRes, int iconRes) {
+        final String label = getString(labelRes);
         if (Build.VERSION.SDK_INT >= 33) {
             try {
                 StatusBarManager sbm = getSystemService(StatusBarManager.class);
                 if (sbm != null) {
                     sbm.requestAddTileService(
-                            new ComponentName(this, WirelessAdbTileService.class),
-                            getString(R.string.tile_wireless_adb),
-                            Icon.createWithResource(this, R.drawable.ic_tile_adb),
+                            new ComponentName(this, serviceClass),
+                            label,
+                            Icon.createWithResource(this, iconRes),
                             executor,
                             new Consumer<Integer>() {
                                 @Override
@@ -1970,7 +2063,7 @@ public final class MainActivity extends Activity {
                                         @Override
                                         public void run() {
                                             if (result != null && result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) {
-                                                Toast.makeText(MainActivity.this, "「Tailscale ADB」已在控制中心中", Toast.LENGTH_SHORT).show();
+                                                Toast.makeText(MainActivity.this, "「" + label + "」已在控制中心中", Toast.LENGTH_SHORT).show();
                                             } else if (result != null && result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED) {
                                                 Toast.makeText(MainActivity.this, "已添加到控制中心！", Toast.LENGTH_SHORT).show();
                                             }
@@ -1984,7 +2077,7 @@ public final class MainActivity extends Activity {
             } catch (Throwable ignored) {
             }
         }
-        Toast.makeText(this, "请下拉控制中心 → 点击编辑 → 添加「Tailscale ADB」磁贴", Toast.LENGTH_LONG).show();
+        Toast.makeText(this, "请下拉控制中心 → 点击编辑 → 添加「" + label + "」磁贴", Toast.LENGTH_LONG).show();
     }
 
     private void addExitNodeOptionRow(LinearLayout parent, String label, final String ipVal, boolean selected) {
@@ -2113,6 +2206,7 @@ public final class MainActivity extends Activity {
 
         String[][] tabs = {
                 {"tailscaled", "tailscaled"},
+                {"sleepguard", "息屏休眠"},
                 {"taildrop", "Taildrop"},
                 {"up", "启动/登录"},
                 {"routes", "路由与进程"},
@@ -2242,6 +2336,8 @@ public final class MainActivity extends Activity {
                     public void run() {
                         snapshot = s;
                         magicDnsStatus = mdns;
+                        TailscaleTileService.requestSync(MainActivity.this);
+                        WirelessAdbController.requestTileSync(MainActivity.this);
                         ensureSelectedDropTarget();
                         updateTopSubtitle();
                         setBusy(false);

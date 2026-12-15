@@ -7,7 +7,7 @@ package com.aiprojects.tailctl;
  */
 public final class WirelessAdbScripts {
 
-    public static final int SCRIPT_VERSION = 2;
+    public static final int SCRIPT_VERSION = 4;
     public static final String BASE_DIR = "/data/adb/tailscale/adb";
     public static final String LEGACY_DIR = "/data/adb/tailscale-adb";
     public static final String VERSION_FILE = BASE_DIR + "/.version";
@@ -110,12 +110,20 @@ public final class WirelessAdbScripts {
             "}\n" +
             "\n" +
             "stop_auto_off_timer() {\n" +
+            "  # SIGTERM is deferred by sh while its foreground sleep runs (up to 300 s), so kill -9 the timer\n" +
+            "  # and its sleep child explicitly (with || true because disable.sh runs under set -e).\n" +
             "  if [ -f \"$TIMER_PID_FILE\" ]; then\n" +
             "    TPID=\"$(cat \"$TIMER_PID_FILE\" 2>/dev/null || true)\"\n" +
-            "    [ -n \"$TPID\" ] && kill \"$TPID\" 2>/dev/null || true\n" +
+            "    if [ -n \"$TPID\" ]; then\n" +
+            "      pkill -9 -P \"$TPID\" 2>/dev/null || true\n" +
+            "      kill -9 \"$TPID\" 2>/dev/null || true\n" +
+            "    fi\n" +
             "    rm -f \"$TIMER_PID_FILE\"\n" +
             "  fi\n" +
-            "  pkill -f 'TAILCTL_ADB_AUTO_OFF_TIMER' 2>/dev/null || true\n" +
+            "  for TP in $(pgrep -f 'TAILCTL_ADB_AUTO_OFF_TIMER' 2>/dev/null || true); do\n" +
+            "    pkill -9 -P \"$TP\" 2>/dev/null || true\n" +
+            "    kill -9 \"$TP\" 2>/dev/null || true\n" +
+            "  done\n" +
             "  rm -f \"$AUTO_OFF_FILE\"\n" +
             "}\n" +
             "\n" +
@@ -258,6 +266,13 @@ public final class WirelessAdbScripts {
             "load_config\n" +
             "detect_firewalls\n" +
             "stop_auto_off_timer\n" +
+            "\n" +
+            "CUR_PROP=\"$(getprop service.adb.tcp.port 2>/dev/null || true)\"\n" +
+            "if ! is_port_listening \"$ADB_PORT\" && { [ -z \"$CUR_PROP\" ] || [ \"$CUR_PROP\" = \"-1\" ] || [ \"$CUR_PROP\" = \"0\" ]; }; then\n" +
+            "  cleanup_firewalls\n" +
+            "  echo 'OK: already disabled'\n" +
+            "  exit 0\n" +
+            "fi\n" +
             "\n" +
             "RUNNER=''\n" +
             "command -v setsid >/dev/null 2>&1 && RUNNER='setsid'\n" +

@@ -16,6 +16,14 @@ ACCEPT_ROUTES=false
 ACCEPT_DNS=false
 ENABLE_SSH=false
 MAGICDNS_HOSTS=1
+# Policy routing: tailscaled's own packets (fwmark 0x80000) jump from pref 5200 to this pref.
+# 10000 = Android netd rules (follows Wi-Fi/5G/VPN). Use 16000 to also skip a proxy VPN living at
+# pref 13000 and go straight out of the physical network (needed for direct P2P next to FlClash).
+POLICY_GOTO_PREF=10000
+# 1 = do not upload tailscaled logs to Tailscale (also disables log based support)
+TS_NO_LOGS=1
+# 1 = freeze tailscaled while the screen is off (see sleepguard.sh)
+SLEEP_GUARD=1
 
 mkdir -p "$DATA_DIR/cache" "$RUN_DIR" "$LOG_DIR"
 
@@ -25,8 +33,16 @@ fi
 
 mkdir -p "$TAILDROP_DIR" 2>/dev/null || true
 
-# Stop existing instances cleanly first
+# Stop existing instances cleanly first (also thaws a frozen tailscaled)
 "$MODDIR/stop.sh" >/dev/null 2>&1
+
+# Keep the daemon log small: rotate once it grows past 2 MB.
+if [ -f "$LOG_DIR/tailscaled.log" ] && [ "$(wc -c < "$LOG_DIR/tailscaled.log")" -gt 2097152 ]; then
+  mv -f "$LOG_DIR/tailscaled.log" "$LOG_DIR/tailscaled.log.1"
+fi
+if [ -f "$LOG_DIR/taildrop.log" ] && [ "$(wc -c < "$LOG_DIR/taildrop.log")" -gt 262144 ]; then
+  : > "$LOG_DIR/taildrop.log"
+fi
 
 export HOME="$DATA_DIR"
 export XDG_CACHE_HOME="$DATA_DIR/cache"
@@ -38,21 +54,27 @@ fi
 
 # Android policy routing fix:
 # Linux tailscaled installs pref 5210(main)/5230(default)/5250(unreachable) for fwmark 0x80000.
-# On Android, main/default tables lack default routes; jumping from pref 5200 to 10000 delegates
-# tailscaled's own outbound traffic to Android netd (auto-following Wi-Fi/5G/VPN changes) while
-# keeping tailscaled's 5270(lookup 52) rule intact above VpnService(13000) for 100.64.0.0/10.
+# On Android, main/default tables lack default routes; jumping from pref 5200 to POLICY_GOTO_PREF
+# delegates tailscaled's own outbound traffic to Android's routing rules while keeping tailscaled's
+# 5270(lookup 52) rule intact above VpnService(13000) for 100.64.0.0/10.
+GOTO="${POLICY_GOTO_PREF:-10000}"
 while ip rule del pref 5200 2>/dev/null; do :; done
-ip rule add pref 5200 fwmark 0x80000/0xff0000 goto 10000
+ip rule add pref 5200 fwmark 0x80000/0xff0000 goto "$GOTO"
 while ip -6 rule del pref 5200 2>/dev/null; do :; done
-ip -6 rule add pref 5200 fwmark 0x80000/0xff0000 goto 10000
+ip -6 rule add pref 5200 fwmark 0x80000/0xff0000 goto "$GOTO"
 
 # Start tailscaled with kernel TUN
+LOG_ARG=""
+if [ "${TS_NO_LOGS:-1}" = "1" ]; then
+  LOG_ARG="--no-logs-no-support"
+fi
 nohup "$BIN/tailscaled" \
   --tun=tailscale0 \
   --statedir="$DATA_DIR" \
   --state="$DATA_DIR/tailscaled.state" \
   --socket="$SOCK" \
   --port="${PORT:-41641}" \
+  $LOG_ARG \
   </dev/null >>"$LOG_DIR/tailscaled.log" 2>&1 &
 TS_PID=$!
 echo "$TS_PID" > "$RUN_DIR/tailscaled.pid"
@@ -87,6 +109,11 @@ if [ "${MAGICDNS_HOSTS:-1}" = "1" ] && [ "${ACCEPT_DNS:-false}" != "true" ]; the
   fi
 fi
 
+# Screen-off sleep: event driven watcher that freezes tailscaled while the screen is off.
+if [ "${SLEEP_GUARD:-1}" = "1" ] && [ -f "$MODDIR/sleepguard.sh" ]; then
+  sh "$MODDIR/sleepguard.sh" start </dev/null >/dev/null 2>&1
+fi
+
 # Start Taildrop auto-receiver loop (wait until BackendState is Running to avoid log spam before login)
 if [ "${TAILDROP_ENABLED:-1}" = "1" ]; then
   (
@@ -94,7 +121,12 @@ if [ "${TAILDROP_ENABLED:-1}" = "1" ]; then
     while kill -0 "$TS_PID" 2>/dev/null; do
       if "$BIN/tailscale" --socket="$SOCK" status --json 2>/dev/null | grep -q '"BackendState":[[:space:]]*"Running"'; then
         mkdir -p "$TAILDROP_DIR" 2>/dev/null
-        "$BIN/tailscale" --socket="$SOCK" file get --wait --loop "$TAILDROP_DIR" >>"$LOG_DIR/taildrop.log" 2>&1
+        if [ -d "$TAILDROP_DIR" ]; then
+          "$BIN/tailscale" --socket="$SOCK" file get --wait --loop "$TAILDROP_DIR" >>"$LOG_DIR/taildrop.log" 2>&1
+        else
+          # /sdcard not mounted yet (before first unlock after boot): wait quietly
+          sleep 25
+        fi
       fi
       sleep 5
     done

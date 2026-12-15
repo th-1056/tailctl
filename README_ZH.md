@@ -1,6 +1,6 @@
 # TailCtl
 
-**在已 Root 的 Android 手机上通过内核独立网卡 `tailscale0` 24 小时运行官方 `tailscaled`，与 Clash / FlClash / sing-box 等代理 VPN 和平共存 —— 配套约 81 KB 的 Google Material Design 3 原生控制台、完整双向 Taildrop 与按需无线 ADB。**
+**在已 Root 的 Android 手机上通过内核独立网卡 `tailscale0` 24 小时运行官方 `tailscaled`，与 Clash / FlClash / sing-box 等代理 VPN 和平共存 —— 配套约 97 KB 的 Google Material Design 3 原生控制台、完整双向 Taildrop 与按需无线 ADB。**
 
 [English](README.md) | [简体中文](README_ZH.md)
 
@@ -16,7 +16,7 @@ Android 系统同一时间只允许一个应用占用 `VpnService`。对于日�
    - 直接运行官方静态编译的 Linux `arm64` `tailscaled` / `tailscale`，创建真实内核网卡 `tailscale0`。
    - 全部文件位于 `/data/adb/` 下，零 `/system` 分区挂载，对 SUSFS 等隐藏方案友好。
    - 开机自动拉起（`service.sh`），并在后台自动运行 Taildrop 接收守护（文件自动落盘到 `/sdcard/Download/Taildrop`）。
-2. **TailCtl 原生控制台 App（约 81 KB，Material Design 3 / Material You）**
+2. **TailCtl 原生控制台 App（约 97 KB，Material Design 3 / Material You）**
    - 零第三方依赖，纯原生 Android SDK 编写，支持 Android 12+ 壁纸动态取色与深浅色自适应。
    - 完全不碰系统 `VpnService`，通过 Root 访问 `tailscaled` 的 Unix Socket 完成全部控制。
    - **设备页**：本机状态卡片、一键启停/重启守护进程、一键复制 IPv4/MagicDNS、Tailnet 节点列表（在线状态、P2P/DERP 链路、流量统计）与内置 `tailscale ping`。
@@ -105,9 +105,25 @@ ACCEPT_ROUTES=false
 ACCEPT_DNS=false
 ENABLE_SSH=false
 MAGICDNS_HOSTS=1                   # 1 让所有 App 通过 hosts 映射解析 MagicDNS 名字（见下）
+AUTOSTART_ON_BOOT=1               # 0 开机不自启，需要时用 App 或控制中心磁贴开启
+SLEEP_GUARD=1                      # 1 息屏时冻结 tailscaled
+SLEEP_DELAY_SEC=20                 # 息屏多少秒后冻结
+SLEEP_SKIP_CHARGING=1              # 1 充电时不冻结
+POLICY_GOTO_PREF=10000             # 16000 跳过 13000 的代理 VPN（与 FlClash 共存时 P2P 直连）
+TS_NO_LOGS=1                       # 1 不上传 tailscaled 日志
 ```
 
+**息屏休眠（省电）**：Linux 版 `tailscaled` 不认识 Android 的 Doze，系统每次短暂深睡它都当成笔记本合盖唤醒（日志 `monitor: time jump detected`），随即重绑定、探测、重连 DERP 与控制面，反复拉起蜂窝基带。`module/sleepguard.sh` 阻塞监听 Android 事件日志（`power_screen_state`），不轮询、不占通知栏、不需要 App 前台服务；息屏 SLEEP_DELAY_SEC 秒后用 cgroup v2 freezer（不支持则退回 SIGSTOP）冻结 `tailscaled`：零 CPU、零定时器、零数据包，亮屏立即解冻并在一两秒内重连。无线 ADB 开启、充电（可选）或 `tailscale0` 上有传输时不冻结。冻结期间本机在 Tailnet 显示离线，别的设备发来的 Taildrop 要等亮屏后才收。开关在 **网络 → 省电与启动**。
+
+**控制中心磁贴**：卡片里可添加「Tailscale」磁贴，一键启停整套服务（tailscaled、Taildrop 接收、MagicDNS hosts、无线 ADB、休眠监听），关闭后无相关进程残留；配合 `AUTOSTART_ON_BOOT=0` 可做到完全按需。
+
 **Android 上的 MagicDNS 域名解析**：当 `ACCEPT_DNS=false` 时，Android 仍通过 `netd` 向运营商或 Wi-Fi DNS 发起查询，对 `<机器名>.<tailnet>.ts.net` 会返回 `NXDOMAIN`。启用 `MAGICDNS_HOSTS=1` 后，模块会将 Tailnet 全部节点写入 `/data/adb/tailscale/hosts`，并在 PID 1 全局挂载命名空间里 bind mount 到 `/system/etc/hosts`（`netd` 查询上游 DNS 前会优先读取该文件）。守护进程启动登录成功后仅运行一次即退出，不常驻、不耗电；后续新增或改名设备时，打开或刷新 TailCtl（或在「网络」页点击「立即同步」）即可就地更新。该映射不改动 `/system` 分区，保留底层的 AdAway 等 systemless hosts 规则，停用或停止服务时仅卸载本模块挂载层。浏览器若开启强制安全 DNS（DoH），会绕过系统 hosts，关闭或排除 `*.ts.net` 即可。
+AUTOSTART_ON_BOOT=1               # 0 开机不自启，需要时用 App 或控制中心磁贴开启
+SLEEP_GUARD=1                      # 1 息屏时冻结 tailscaled
+SLEEP_DELAY_SEC=20                 # 息屏多少秒后冻结
+SLEEP_SKIP_CHARGING=1              # 1 充电时不冻结
+POLICY_GOTO_PREF=10000             # 16000 跳过 13000 的代理 VPN（与 FlClash 共存时 P2P 直连）
+TS_NO_LOGS=1                       # 1 不上传 tailscaled 日志
 
 ---
 

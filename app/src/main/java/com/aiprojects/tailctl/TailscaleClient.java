@@ -52,7 +52,16 @@ public final class TailscaleClient {
                 "  if [ -d '/data/adb/modules_update/tailscale-daemon' ]; then echo MOD_PENDING_REBOOT; else echo MOD_MISSING; fi; " +
                 "  exit 0; " +
                 "fi; " +
-                "if pgrep -f '/data/adb/modules/tailscale-daemon/bin/tailscaled' >/dev/null 2>&1; then echo DAEMON_UP; else echo DAEMON_DOWN; fi; " +
+                "if ! pgrep -f '/data/adb/modules/tailscale-daemon/bin/tailscaled' >/dev/null 2>&1; then echo DAEMON_DOWN; exit 0; fi; " +
+                "if [ -f '/data/adb/tailscale/run/frozen' ]; then " +
+                "  if dumpsys power 2>/dev/null | grep -m1 'mWakefulness=' | grep -q 'Awake'; then " +
+                "    if [ -f '/data/adb/modules/tailscale-daemon/sleepguard.sh' ]; then sh '/data/adb/modules/tailscale-daemon/sleepguard.sh' thaw >/dev/null 2>&1; " +
+                "    else [ -w /sys/fs/cgroup/tailscale/cgroup.freeze ] && echo 0 > /sys/fs/cgroup/tailscale/cgroup.freeze 2>/dev/null; rm -f '/data/adb/tailscale/run/frozen' 2>/dev/null; fi; " +
+                "  else " +
+                "    echo DAEMON_FROZEN; exit 0; " +
+                "  fi; " +
+                "fi; " +
+                "echo DAEMON_UP; " +
                 tsCmd() + " status --json 2>&1",
                 8
         );
@@ -77,6 +86,12 @@ public final class TailscaleClient {
         if ("MOD_MISSING".equals(firstLine)) {
             snap.moduleInstalled = false;
             snap.backendState = "NoModule";
+            return snap;
+        }
+
+        if ("DAEMON_FROZEN".equals(firstLine)) {
+            snap.daemonRunning = true;
+            snap.backendState = "Sleeping";
             return snap;
         }
 
@@ -339,6 +354,11 @@ public final class TailscaleClient {
         String cmd;
         if ("taildrop".equals(which)) {
             cmd = "tail -n 120 " + LOG_DIR + "/taildrop.log 2>&1";
+        } else if ("sleepguard".equals(which)) {
+            cmd = "echo '=== status ==='; " +
+                  "if [ -f " + MOD_DIR + "/sleepguard.sh ]; then sh " + MOD_DIR + "/sleepguard.sh status 2>&1; else echo 'sleepguard.sh not installed'; fi; " +
+                  "if [ -f /sys/fs/cgroup/tailscale/cgroup.events ]; then cat /sys/fs/cgroup/tailscale/cgroup.events 2>&1; fi; " +
+                  "echo ''; echo '=== sleepguard.log ==='; tail -n 120 " + LOG_DIR + "/sleepguard.log 2>&1";
         } else if ("up".equals(which)) {
             cmd = "tail -n 120 " + LOG_DIR + "/up.log 2>&1";
         } else if ("routes".equals(which)) {

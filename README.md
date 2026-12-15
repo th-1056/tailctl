@@ -1,6 +1,6 @@
 # TailCtl
 
-**Run official Linux `tailscaled` on a dedicated kernel `tailscale0` interface alongside Clash / FlClash / sing-box VPNs on rooted Android — paired with an ultra-lightweight (~81 KB) Material Design 3 control app, full bidirectional Taildrop, and on-demand Wireless ADB.**
+**Run official Linux `tailscaled` on a dedicated kernel `tailscale0` interface alongside Clash / FlClash / sing-box VPNs on rooted Android — paired with an ultra-lightweight (~97 KB) Material Design 3 control app, full bidirectional Taildrop, and on-demand Wireless ADB.**
 
 [English](README.md) | [简体中文](README_ZH.md)
 
@@ -16,7 +16,7 @@ Android restricts user-space apps to a single active `VpnService`. If you use a 
    - Runs official static Linux `arm64` `tailscaled` + `tailscale` on a real kernel `tailscale0` TUN device.
    - Zero `/system` mounts — lives entirely under `/data/adb/` (friendly to SUSFS / root-hiding setups).
    - Automatic boot startup (`service.sh`) and background Taildrop auto-receiver (`tailscale file get --wait --loop /sdcard/Download/Taildrop`).
-2. **TailCtl Companion App (~81 KB, Material Design 3 / Material You)**
+2. **TailCtl Companion App (~97 KB, Material Design 3 / Material You)**
    - Zero third-party dependencies, pure Android SDK, Android 12+ dynamic wallpaper colors, light/dark adaptive theme.
    - Never touches Android `VpnService` — communicates with `tailscaled` over its Unix socket via Root.
    - **Nodes Tab**: Live status hero card, start/stop/restart daemon, one-tap IPv4/MagicDNS copy, peer list with P2P/DERP indicators, traffic counters, and built-in `tailscale ping`.
@@ -103,9 +103,25 @@ ACCEPT_ROUTES=false
 ACCEPT_DNS=false
 ENABLE_SSH=false
 MAGICDNS_HOSTS=1                   # 1 = resolve MagicDNS names in all apps via hosts bind-mount
+AUTOSTART_ON_BOOT=1               # 0 = do not start at boot; use the app or the Control Center tile
+SLEEP_GUARD=1                      # 1 = freeze tailscaled while the screen is off
+SLEEP_DELAY_SEC=20                 # seconds of screen-off before freezing
+SLEEP_SKIP_CHARGING=1              # 1 = do not freeze while charging
+POLICY_GOTO_PREF=10000             # 16000 = skip a proxy VPN at pref 13000 (direct P2P next to FlClash)
+TS_NO_LOGS=1                       # 1 = do not upload tailscaled logs
 ```
 
+**Screen-off sleep (battery).** The Linux `tailscaled` has no Android Doze awareness: every short kernel suspend looks like a laptop lid reopening (`monitor: time jump detected`) and triggers rebind, captive-portal probe and DERP/control reconnects that keep the cellular modem busy. `module/sleepguard.sh` blocks on the Android event log (`power_screen_state`, no polling, no notification, no app service). SLEEP_DELAY_SEC after screen off it freezes `tailscaled` with the cgroup v2 freezer (SIGSTOP fallback): zero CPU, timers or packets. Screen on thaws it and it reconnects within a second or two. It never freezes while wireless ADB is listening, while charging (optional) or while `tailscale0` carries traffic. While frozen the phone shows as offline in your tailnet, so Taildrop from other devices waits until the screen is on. Toggle it in **Network → Power & Startup**.
+
+**Control Center tile.** Add the **Tailscale** tile (button in the same card) to start/stop the whole stack on demand: tailscaled, Taildrop receiver, MagicDNS hosts, wireless ADB and the sleep watcher; stopping leaves no related process behind. Combine with `AUTOSTART_ON_BOOT=0` for a fully on-demand setup.
+
 **MagicDNS names on Android.** When `ACCEPT_DNS=false`, Android resolves hostnames through `netd` and your carrier / Wi-Fi DNS, which return `NXDOMAIN` for `<machine>.<tailnet>.ts.net`. With `MAGICDNS_HOSTS=1`, the module writes tailnet nodes into `/data/adb/tailscale/hosts` and bind-mounts it over `/system/etc/hosts` in PID 1's mount namespace (`netd` reads `/system/etc/hosts` before querying any DNS server). It runs once after login and exits immediately (no resident loop, zero extra battery cost), and TailCtl automatically refreshes it whenever you open or refresh the app (plus a dedicated toggle and Sync button under **Network**). Underlying systemless hosts layers (such as AdAway) are preserved, nothing on `/system` is modified, and stopping the daemon cleanly unmounts only TailCtl's layer. Browsers that force their own Secure DNS (DoH) bypass system hosts unless disabled or excluded for `*.ts.net`.
+AUTOSTART_ON_BOOT=1               # 0 = do not start at boot; use the app or the Control Center tile
+SLEEP_GUARD=1                      # 1 = freeze tailscaled while the screen is off
+SLEEP_DELAY_SEC=20                 # seconds of screen-off before freezing
+SLEEP_SKIP_CHARGING=1              # 1 = do not freeze while charging
+POLICY_GOTO_PREF=10000             # 16000 = skip a proxy VPN at pref 13000 (direct P2P next to FlClash)
+TS_NO_LOGS=1                       # 1 = do not upload tailscaled logs
 
 ---
 
