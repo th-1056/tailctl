@@ -122,7 +122,20 @@ if [ "${TAILDROP_ENABLED:-1}" = "1" ]; then
       if "$BIN/tailscale" --socket="$SOCK" status --json 2>/dev/null | grep -q '"BackendState":[[:space:]]*"Running"'; then
         mkdir -p "$TAILDROP_DIR" 2>/dev/null
         if [ -d "$TAILDROP_DIR" ]; then
-          "$BIN/tailscale" --socket="$SOCK" file get --wait --loop "$TAILDROP_DIR" >>"$LOG_DIR/taildrop.log" 2>&1
+          if "$BIN/tailscale" --socket="$SOCK" file get --wait --conflict=rename "$TAILDROP_DIR" >>"$LOG_DIR/taildrop.log" 2>&1; then
+            # Trigger Android MediaStore scan right after files land (zero extra resident polling)
+            SCAN_PATH="$TAILDROP_DIR"
+            case "$SCAN_PATH" in
+              /sdcard/*) SCAN_PATH="/storage/emulated/0/${SCAN_PATH#/sdcard/}" ;;
+              /sdcard)   SCAN_PATH="/storage/emulated/0" ;;
+            esac
+            if command -v content >/dev/null 2>&1; then
+              content call --uri content://media --method scan_file --arg "$SCAN_PATH" >/dev/null 2>&1 || true
+            else
+              am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$SCAN_PATH" >/dev/null 2>&1 || true
+            fi
+            continue
+          fi
         else
           # /sdcard not mounted yet (before first unlock after boot): wait quietly
           sleep 25

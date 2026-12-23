@@ -15,7 +15,7 @@ Android 系统同一时间只允许一个应用占用 `VpnService`。对于日�
 1. **Magisk / KernelSU / SukiSU / APatch 通用模块（`tailscale-daemon`）**
    - 直接运行官方静态编译的 Linux `arm64` `tailscaled` / `tailscale`，创建真实内核网卡 `tailscale0`。
    - 全部文件位于 `/data/adb/` 下，零 `/system` 分区挂载，对 SUSFS 等隐藏方案友好。
-   - 开机自动拉起（`service.sh`），并在后台自动运行 Taildrop 接收守护（文件自动落盘到 `/sdcard/Download/Taildrop`）。
+   - 开机自动拉起（`service.sh`），并在后台自动运行 Taildrop 接收守护（文件自动落盘到 `/sdcard/Download/Taildrop` 后立即触发 Android MediaStore 扫描，系统「下载 / 最近文件」与微信等 App 文件选择器立即可见）。
 2. **TailCtl 原生控制台 App（约 97 KB，Material Design 3 / Material You）**
    - 零第三方依赖，纯原生 Android SDK 编写，支持 Android 12+ 壁纸动态取色与深浅色自适应。
    - 完全不碰系统 `VpnService`，通过 Root 访问 `tailscaled` 的 Unix Socket 完成全部控制。

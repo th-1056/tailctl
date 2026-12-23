@@ -15,7 +15,7 @@ Android restricts user-space apps to a single active `VpnService`. If you use a 
 1. **Magisk / KernelSU / SukiSU / APatch Module (`tailscale-daemon`)**
    - Runs official static Linux `arm64` `tailscaled` + `tailscale` on a real kernel `tailscale0` TUN device.
    - Zero `/system` mounts — lives entirely under `/data/adb/` (friendly to SUSFS / root-hiding setups).
-   - Automatic boot startup (`service.sh`) and background Taildrop auto-receiver (`tailscale file get --wait --loop /sdcard/Download/Taildrop`).
+   - Automatic boot startup (`service.sh`) and background Taildrop auto-receiver (`tailscale file get --wait --conflict=rename /sdcard/Download/Taildrop`) with automatic Android MediaStore indexing right after each file lands.
 2. **TailCtl Companion App (~97 KB, Material Design 3 / Material You)**
    - Zero third-party dependencies, pure Android SDK, Android 12+ dynamic wallpaper colors, light/dark adaptive theme.
    - Never touches Android `VpnService` — communicates with `tailscaled` over its Unix socket via Root.

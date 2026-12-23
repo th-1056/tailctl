@@ -1011,7 +1011,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showReceivedFileDialog(final TailscaleModels.ReceivedFile rf) {
-        String[] options = {"打开文件", "转发到其他 App", "删除文件"};
+        String[] options = {"打开文件", "转发到其他 App", "复制真实路径", "删除文件"};
         new AlertDialog.Builder(this)
                 .setTitle(rf.name)
                 .setItems(options, new DialogInterface.OnClickListener() {
@@ -1022,6 +1022,8 @@ public final class MainActivity extends Activity {
                         } else if (which == 1) {
                             openOrShareReceivedFile(rf, true);
                         } else if (which == 2) {
+                            copyText("文件路径", rf.fullPath);
+                        } else if (which == 3) {
                             confirmDeleteReceivedFile(rf);
                         }
                     }
@@ -1029,22 +1031,46 @@ public final class MainActivity extends Activity {
                 .show();
     }
 
+    private void cleanupPreviewCache(String keepFileName) {
+        File dir = new File(getCacheDir(), "preview");
+        if (!dir.isDirectory()) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File c : children) {
+            if (keepFileName != null && keepFileName.equals(c.getName())) continue;
+            try { c.delete(); } catch (Throwable ignored) {}
+        }
+    }
+
     private void openOrShareReceivedFile(final TailscaleModels.ReceivedFile rf, final boolean shareMode) {
         setBusy(true);
         executor.execute(new Runnable() {
             @Override
             public void run() {
-                File previewFile = new File(new File(getCacheDir(), "preview"), rf.name);
-                final boolean copied = TailscaleClient.copyReceivedToCache(rf.fullPath, previewFile, Process.myUid());
+                // Strategy A: prefer direct MediaStore URI (zero copy, real /sdcard/Download/Taildrop path);
+                // fall back to ephemeral cache/preview/ when Android scoped storage blocks cross-app grant.
+                Uri directUri = TailscaleClient.resolveReadableMediaStoreUri(MainActivity.this, rf.fullPath);
+                Uri resolvedUri = directUri;
+                if (resolvedUri == null) {
+                    cleanupPreviewCache(rf.name);
+                    File previewFile = new File(new File(getCacheDir(), "preview"), rf.name);
+                    boolean copied = TailscaleClient.copyReceivedToCache(rf.fullPath, previewFile, Process.myUid());
+                    if (copied) {
+                        resolvedUri = TaildropFileProvider.uriForPreviewFile(rf.name);
+                    }
+                } else {
+                    cleanupPreviewCache(null);
+                }
+
+                final Uri contentUri = resolvedUri;
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
                         setBusy(false);
-                        if (!copied) {
+                        if (contentUri == null) {
                             Toast.makeText(MainActivity.this, "读取文件失败", Toast.LENGTH_SHORT).show();
                             return;
                         }
-                        Uri contentUri = TaildropFileProvider.uriForPreviewFile(rf.name);
                         String mime = TaildropFileProvider.guessMimeType(rf.name);
                         try {
                             Intent intent;
@@ -1080,6 +1106,9 @@ public final class MainActivity extends Activity {
                             @Override
                             public void run() {
                                 final RootShell.Result r = TailscaleClient.deleteReceivedFile(rf.fullPath);
+                                if (r.ok()) {
+                                    try { new File(new File(getCacheDir(), "preview"), rf.name).delete(); } catch (Throwable ignored) {}
+                                }
                                 mainHandler.post(new Runnable() {
                                     @Override
                                     public void run() {

@@ -1,5 +1,10 @@
 package com.aiprojects.tailctl;
 
+import android.content.Context;
+import android.content.res.AssetFileDescriptor;
+import android.net.Uri;
+import android.provider.MediaStore;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -313,12 +318,80 @@ public final class TailscaleClient {
         return RootShell.run(script, 20).ok();
     }
 
+    public static String normalizeMediaPath(String path) {
+        if (path == null) return "";
+        if ("/sdcard".equals(path)) return "/storage/emulated/0";
+        if (path.startsWith("/sdcard/")) return "/storage/emulated/0/" + path.substring("/sdcard/".length());
+        return path;
+    }
+
+    public static void scanMediaPath(String path) {
+        String norm = normalizeMediaPath(path);
+        if (norm.isEmpty()) return;
+        String cmd = "if command -v content >/dev/null 2>&1; then " +
+                "content call --uri content://media --method scan_file --arg " + RootShell.quote(norm) + " >/dev/null 2>&1 || true; " +
+                "else am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d " + RootShell.quote("file://" + norm) + " >/dev/null 2>&1 || true; fi";
+        RootShell.run(cmd, 8);
+    }
+
+    /**
+     * Resolves a received file's real MediaStore content:// URI and verifies this app can open it
+     * directly (so ACTION_VIEW / ACTION_SEND can grant read permission without copying to cache).
+     * Returns null if unindexed or blocked by Android scoped storage, letting caller fall back cleanly.
+     */
+    public static Uri resolveReadableMediaStoreUri(Context ctx, String fullPath) {
+        if (ctx == null || fullPath == null || fullPath.isEmpty()) return null;
+        String norm = normalizeMediaPath(fullPath);
+        String sqlEsc = norm.replace("'", "''");
+        String queryCmd = "content query --uri content://media/external/file --projection _id --where " +
+                RootShell.quote("_data='" + sqlEsc + "'") + " 2>/dev/null";
+        RootShell.Result r = RootShell.run(queryCmd, 6);
+        long id = parseMediaStoreId(r.stdout);
+        if (id <= 0) {
+            // Trigger one-shot scan for legacy/unscanned files then re-query once
+            scanMediaPath(norm);
+            r = RootShell.run(queryCmd, 6);
+            id = parseMediaStoreId(r.stdout);
+        }
+        if (id <= 0) return null;
+
+        Uri uri = Uri.withAppendedPath(MediaStore.Files.getContentUri("external"), String.valueOf(id));
+        AssetFileDescriptor afd = null;
+        try {
+            afd = ctx.getContentResolver().openAssetFileDescriptor(uri, "r");
+            if (afd != null) return uri;
+        } catch (Throwable ignored) {
+        } finally {
+            if (afd != null) {
+                try { afd.close(); } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private static long parseMediaStoreId(String out) {
+        if (out == null || out.isEmpty()) return -1L;
+        int idx = out.indexOf("_id=");
+        if (idx < 0) return -1L;
+        int start = idx + 4;
+        int end = start;
+        while (end < out.length() && Character.isDigit(out.charAt(end))) {
+            end++;
+        }
+        if (end <= start) return -1L;
+        return parseLongSafe(out.substring(start, end));
+    }
+
     public static RootShell.Result deleteReceivedFile(String fullPath) {
         String dropDir = getTaildropDir();
         if (fullPath == null || !fullPath.startsWith(dropDir + "/")) {
             return new RootShell.Result(1, "", "非法路径");
         }
-        return RootShell.run("rm -f " + RootShell.quote(fullPath), 8);
+        RootShell.Result res = RootShell.run("rm -f " + RootShell.quote(fullPath), 8);
+        if (res.ok()) {
+            scanMediaPath(dropDir);
+        }
+        return res;
     }
 
     public static RootShell.Result setExitNode(String exitNodeIpOrEmpty) {
