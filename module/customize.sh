@@ -35,7 +35,7 @@ mkdir -p "$DATA_DIR/cache" "$DATA_DIR/run" "$DATA_DIR/logs"
 if [ ! -f "$DATA_DIR/config.env" ]; then
   cat <<'EOF' > "$DATA_DIR/config.env"
 # TailCtl / tailscale-daemon configuration
-# Leave HOSTNAME empty to keep Tailscale default / admin-console name.
+# Leave HOSTNAME empty to auto-derive from device model (avoids Android's default 'localhost').
 HOSTNAME=""
 PORT=41641
 TAILDROP_DIR="/sdcard/Download/Taildrop"
@@ -50,8 +50,8 @@ AUTOSTART_ON_BOOT=1
 SLEEP_GUARD=1
 SLEEP_DELAY_SEC=20
 SLEEP_SKIP_CHARGING=1
-# Where tailscaled's own packets jump from pref 5200 (10000 = Android rules, 16000 = skip a proxy VPN at 13000)
-POLICY_GOTO_PREF=10000
+# Where tailscaled's own packets jump from pref 5200 (16000 = skip proxy VPN at 13000 & Android 17+ safe)
+POLICY_GOTO_PREF=16000
 # 1 = do not upload tailscaled logs to Tailscale
 TS_NO_LOGS=1
 EOF

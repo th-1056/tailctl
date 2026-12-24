@@ -17,9 +17,9 @@ ACCEPT_DNS=false
 ENABLE_SSH=false
 MAGICDNS_HOSTS=1
 # Policy routing: tailscaled's own packets (fwmark 0x80000) jump from pref 5200 to this pref.
-# 10000 = Android netd rules (follows Wi-Fi/5G/VPN). Use 16000 to also skip a proxy VPN living at
-# pref 13000 and go straight out of the physical network (needed for direct P2P next to FlClash).
-POLICY_GOTO_PREF=10000
+# 16000 skips proxy VPNs at pref 13000 and avoids Android 17+ where pref 10000 was removed.
+# If the configured pref does not exist in `ip rule`, start.sh auto-falls back to a valid pref.
+POLICY_GOTO_PREF=16000
 # 1 = do not upload tailscaled logs to Tailscale (also disables log based support)
 TS_NO_LOGS=1
 # 1 = freeze tailscaled while the screen is off (see sleepguard.sh)
@@ -57,11 +57,31 @@ fi
 # On Android, main/default tables lack default routes; jumping from pref 5200 to POLICY_GOTO_PREF
 # delegates tailscaled's own outbound traffic to Android's routing rules while keeping tailscaled's
 # 5270(lookup 52) rule intact above VpnService(13000) for 100.64.0.0/10.
-GOTO="${POLICY_GOTO_PREF:-10000}"
+# Android 17+ removed pref 10000 (causing `goto 10000 [unresolved]` -> 5250 unreachable), so we
+# validate that the target pref exists in `ip rule` and fall back to the first valid pref.
+resolve_goto_pref() {
+  _cmd="$1"
+  _want="$2"
+  _rules="$($_cmd rule show 2>/dev/null)"
+  if printf '%s\n' "$_rules" | grep -q "^${_want}:"; then
+    echo "$_want"
+    return
+  fi
+  for _cand in 16000 11000 10500 10000; do
+    if printf '%s\n' "$_rules" | grep -q "^${_cand}:"; then
+      echo "$_cand"
+      return
+    fi
+  done
+  echo "$_want"
+}
+
+GOTO_V4="$(resolve_goto_pref ip "${POLICY_GOTO_PREF:-16000}")"
+GOTO_V6="$(resolve_goto_pref "ip -6" "${POLICY_GOTO_PREF:-16000}")"
 while ip rule del pref 5200 2>/dev/null; do :; done
-ip rule add pref 5200 fwmark 0x80000/0xff0000 goto "$GOTO"
+ip rule add pref 5200 fwmark 0x80000/0xff0000 goto "$GOTO_V4"
 while ip -6 rule del pref 5200 2>/dev/null; do :; done
-ip -6 rule add pref 5200 fwmark 0x80000/0xff0000 goto "$GOTO"
+ip -6 rule add pref 5200 fwmark 0x80000/0xff0000 goto "$GOTO_V6"
 
 # Start tailscaled with kernel TUN
 LOG_ARG=""
@@ -86,7 +106,17 @@ while [ ! -S "$SOCK" ] && [ "$i" -lt 30 ]; do
   i=$((i + 1))
 done
 
-# Bring interface up
+# Bring interface up (avoid Android's default uname 'localhost' when HOSTNAME is empty)
+if [ -z "$HOSTNAME" ]; then
+  _raw_host="$(getprop ro.product.marketname 2>/dev/null)"
+  [ -z "$_raw_host" ] && _raw_host="$(getprop ro.product.model 2>/dev/null)"
+  [ -z "$_raw_host" ] && _raw_host="$(getprop ro.product.device 2>/dev/null)"
+  _auto_host="$(printf '%s' "$_raw_host" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]/-/g; s/--*/-/g; s/^-//; s/-$//' | cut -c1-32)"
+  if [ -n "$_auto_host" ] && [ "$_auto_host" != "localhost" ]; then
+    HOSTNAME="$_auto_host"
+  fi
+fi
+
 HOST_ARG=""
 if [ -n "$HOSTNAME" ]; then
   HOST_ARG="--hostname=$HOSTNAME"

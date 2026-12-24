@@ -1,6 +1,6 @@
 id=tailscale-daemon
 name=Tailscale Daemon & Taildrop
-version=v1.0.5
-versionCode=10005
+version=v1.0.6
+versionCode=10006
 author=TailCtl
 description=Run official Linux tailscaled on kernel tailscale0 with Android policy-routing fix, screen-off cgroup sleep guard, MagicDNS hosts resolution, and automatic Taildrop receiver with MediaStore indexing. Coexists with Clash/FlClash/sing-box VPNs.
