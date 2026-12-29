@@ -82,6 +82,19 @@ public final class MainActivity extends Activity {
     private String activeLogKey = "tailscaled";
     private String activeLogText = "正在加载日志…";
     private boolean busy = false;
+    private boolean activityResumed = false;
+    private int transitionalPollAttempts = 0;
+    private static final int MAX_TRANSITIONAL_POLLS = 20;
+    private static final long TRANSITIONAL_POLL_DELAY_MS = 1200L;
+
+    private final Runnable transitionalPollTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!activityResumed || isFinishing() || isDestroyed()) return;
+            if (busy || !isTransitionalState(snapshot)) return;
+            pollTransitionalStatus();
+        }
+    };
 
     // Top bar & chrome
     private TextView topSubtitle;
@@ -105,9 +118,75 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        activityResumed = true;
         if (!busy) {
             refreshAll(false);
         }
+    }
+
+    @Override
+    protected void onPause() {
+        activityResumed = false;
+        cancelTransitionalPoll();
+        super.onPause();
+    }
+
+    private static boolean isTransitionalState(TailscaleModels.StatusSnapshot s) {
+        if (s == null || !s.rootAvailable || !s.moduleInstalled || !s.daemonRunning) return false;
+        String st = s.backendState == null ? "" : s.backendState;
+        return "Starting".equalsIgnoreCase(st)
+                || "NoState".equalsIgnoreCase(st)
+                || "Unknown".equalsIgnoreCase(st)
+                || st.isEmpty();
+    }
+
+    private void cancelTransitionalPoll() {
+        mainHandler.removeCallbacks(transitionalPollTask);
+    }
+
+    private void scheduleTransitionalPollIfNeeded() {
+        cancelTransitionalPoll();
+        if (!activityResumed || isFinishing() || isDestroyed()) return;
+        if (isTransitionalState(snapshot) && transitionalPollAttempts < MAX_TRANSITIONAL_POLLS) {
+            mainHandler.postDelayed(transitionalPollTask, TRANSITIONAL_POLL_DELAY_MS);
+        }
+    }
+
+    private void pollTransitionalStatus() {
+        transitionalPollAttempts++;
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final TailscaleModels.StatusSnapshot s = TailscaleClient.fetchStatus();
+                final boolean nowRunning = s.daemonRunning && "Running".equalsIgnoreCase(s.backendState);
+                final MagicDnsHosts.Status mdns = (nowRunning && s.rootAvailable)
+                        ? MagicDnsHosts.syncAndFetchStatus(s.daemonRunning, s.backendState)
+                        : null;
+                final WirelessAdbController.AdbStatus adb = nowRunning
+                        ? WirelessAdbController.fetchStatus()
+                        : null;
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        snapshot = s;
+                        if (mdns != null) magicDnsStatus = mdns;
+                        if (adb != null) adbStatus = adb;
+                        ensureSelectedDropTarget();
+                        updateTopSubtitle();
+                        if (nowRunning) {
+                            transitionalPollAttempts = 0;
+                            TailscaleTileService.requestSync(MainActivity.this);
+                            WirelessAdbController.requestTileSync(MainActivity.this);
+                        }
+                        if (currentTab == TAB_NODES || nowRunning) {
+                            renderCurrentTab();
+                        }
+                        scheduleTransitionalPollIfNeeded();
+                    }
+                });
+            }
+        });
     }
 
     private void applySystemBars() {
@@ -289,6 +368,8 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshAll(boolean alsoReloadExtras) {
+        cancelTransitionalPoll();
+        transitionalPollAttempts = 0;
         setBusy(true);
         final boolean reloadLogs = alsoReloadExtras && currentTab == TAB_LOGS;
         final boolean reloadFiles = alsoReloadExtras || currentTab == TAB_DROP;
@@ -319,6 +400,7 @@ public final class MainActivity extends Activity {
                         WirelessAdbController.requestTileSync(MainActivity.this);
                         setBusy(false);
                         renderCurrentTab();
+                        scheduleTransitionalPollIfNeeded();
                     }
                 });
             }
@@ -471,7 +553,15 @@ public final class MainActivity extends Activity {
                 meta.append("v").append(snapshot.version);
             }
             if (meta.length() == 0) {
-                meta.append(snapshot.daemonRunning ? "tailscaled 正在初始化…" : "点击下方按钮启动底层 tailscaled 与 Taildrop");
+                if (snapshot.daemonRunning) {
+                    meta.append(!snapshot.errorMessage.isEmpty()
+                            ? snapshot.errorMessage
+                            : "tailscaled 正在初始化并连接中，将自动刷新…");
+                } else {
+                    meta.append("点击下方按钮启动底层 tailscaled 与 Taildrop");
+                }
+            } else if (!running && !needsLogin && snapshot.daemonRunning && !snapshot.errorMessage.isEmpty()) {
+                meta.append("\n").append(snapshot.errorMessage);
             }
         }
 
@@ -2350,6 +2440,8 @@ public final class MainActivity extends Activity {
     // COMMON UTILITIES
     // =========================================================================
     private void runDaemonAction(final String toastMsg, final Runnable action) {
+        cancelTransitionalPoll();
+        transitionalPollAttempts = 0;
         Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show();
         setBusy(true);
         executor.execute(new Runnable() {
@@ -2371,6 +2463,7 @@ public final class MainActivity extends Activity {
                         updateTopSubtitle();
                         setBusy(false);
                         renderCurrentTab();
+                        scheduleTransitionalPollIfNeeded();
                     }
                 });
             }
@@ -2450,6 +2543,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        cancelTransitionalPoll();
         super.onDestroy();
         executor.shutdownNow();
     }

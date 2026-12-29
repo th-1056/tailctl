@@ -90,8 +90,8 @@ public final class TailscaleTileService extends TileService {
                     } else {
                         TailscaleClient.startDaemon();
                         TailscaleModels.StatusSnapshot s = TailscaleClient.fetchStatus();
-                        // Wait up to ~10 s for the control plane handshake before syncing MagicDNS.
-                        for (int i = 0; i < 20 && !"Running".equalsIgnoreCase(s.backendState); i++) {
+                        // Wait up to ~15 s for control plane + DERP netcheck handshake before syncing MagicDNS.
+                        for (int i = 0; i < 30 && !"Running".equalsIgnoreCase(s.backendState); i++) {
                             try { Thread.sleep(500); } catch (InterruptedException ignored) { break; }
                             s = TailscaleClient.fetchStatus();
                         }

@@ -68,7 +68,7 @@ public final class TailscaleClient {
                 "fi; " +
                 "echo DAEMON_UP; " +
                 tsCmd() + " status --json 2>&1",
-                8
+                10
         );
 
         if (check.exitCode == -2) {
@@ -77,30 +77,47 @@ public final class TailscaleClient {
             return snap;
         }
 
-        String raw = check.stdout;
-        int nl = raw.indexOf('\n');
-        String firstLine = nl >= 0 ? raw.substring(0, nl).trim() : raw.trim();
-        String jsonText = nl >= 0 ? raw.substring(nl + 1).trim() : "";
+        String raw = check.stdout == null ? "" : check.stdout;
+        String marker = "";
+        String jsonText = "";
+        String[] lines = raw.split("\n");
+        for (int i = 0; i < lines.length; i++) {
+            String trimmed = lines[i].trim();
+            if ("MOD_PENDING_REBOOT".equals(trimmed)
+                    || "MOD_MISSING".equals(trimmed)
+                    || "DAEMON_DOWN".equals(trimmed)
+                    || "DAEMON_FROZEN".equals(trimmed)
+                    || "DAEMON_UP".equals(trimmed)) {
+                marker = trimmed;
+                StringBuilder rest = new StringBuilder();
+                for (int j = i + 1; j < lines.length; j++) {
+                    if (rest.length() > 0) rest.append('\n');
+                    rest.append(lines[j]);
+                }
+                jsonText = rest.toString().trim();
+                break;
+            }
+        }
 
-        if ("MOD_PENDING_REBOOT".equals(firstLine)) {
+        if ("MOD_PENDING_REBOOT".equals(marker)) {
             snap.moduleInstalled = false;
             snap.modulePendingReboot = true;
             snap.backendState = "PendingReboot";
             return snap;
         }
-        if ("MOD_MISSING".equals(firstLine)) {
+        if ("MOD_MISSING".equals(marker)) {
             snap.moduleInstalled = false;
             snap.backendState = "NoModule";
             return snap;
         }
 
-        if ("DAEMON_FROZEN".equals(firstLine)) {
+        if ("DAEMON_FROZEN".equals(marker)) {
             snap.daemonRunning = true;
             snap.backendState = "Sleeping";
             return snap;
         }
 
-        snap.daemonRunning = "DAEMON_UP".equals(firstLine);
+        snap.daemonRunning = "DAEMON_UP".equals(marker);
         if (!snap.daemonRunning) {
             snap.backendState = "Stopped";
             return snap;
@@ -109,7 +126,11 @@ public final class TailscaleClient {
         int jsonStart = jsonText.indexOf('{');
         if (jsonStart < 0) {
             snap.backendState = "Starting";
-            snap.errorMessage = jsonText.isEmpty() ? check.stderr : jsonText;
+            if (check.exitCode == -1) {
+                snap.errorMessage = "状态查询超时（tailscaled 可能正在重连，将自动重试）";
+            } else {
+                snap.errorMessage = jsonText.isEmpty() ? check.stderr : jsonText;
+            }
             return snap;
         }
 
