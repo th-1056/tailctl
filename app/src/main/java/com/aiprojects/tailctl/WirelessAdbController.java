@@ -205,9 +205,6 @@ public final class WirelessAdbController {
         return st;
     }
 
-    public static final String AUTO_STARTED_TS_FLAG = "/data/adb/tailscale/run/adb_autostarted_ts";
-    public static final String TAG_STOPPED_TAILSCALE = "TAILCTL_ALSO_STOPPED_TS";
-
     public interface StageListener {
         void onStage(String text);
     }
@@ -224,7 +221,6 @@ public final class WirelessAdbController {
         RootShell.Result init = ensureScriptsInstalled();
         if (!init.ok()) return init;
 
-        boolean startedDaemonHere = false;
         AdbStatus pre = fetchStatus();
         if (!pre.tailscaleReady()) {
             TailscaleModels.StatusSnapshot snap = TailscaleClient.fetchStatus();
@@ -240,7 +236,6 @@ public final class WirelessAdbController {
                 if (listener != null) listener.onStage("启动 Tailscale…");
                 RootShell.Result sr = TailscaleClient.startDaemon();
                 if (sr.exitCode == -2) return sr;
-                startedDaemonHere = true;
             } else if ("Sleeping".equalsIgnoreCase(snap.backendState)) {
                 if (listener != null) listener.onStage("唤醒 Tailscale…");
                 RootShell.run(
@@ -271,39 +266,13 @@ public final class WirelessAdbController {
         }
 
         if (listener != null) listener.onStage("开启 ADB…");
-        RootShell.Result res = RootShell.run(WirelessAdbScripts.ENABLE_SH + " --wait", 16);
-        if (res.ok() && startedDaemonHere) {
-            RootShell.run("mkdir -p /data/adb/tailscale/run && echo 1 > " + RootShell.quote(AUTO_STARTED_TS_FLAG), 4);
-        }
-        return res;
+        return RootShell.run(WirelessAdbScripts.ENABLE_SH + " --wait", 16);
     }
 
     public static RootShell.Result disable() {
-        return disable(null);
-    }
-
-    /**
-     * Disables Wireless ADB. If tailscaled was auto-started by enabling Wireless ADB earlier
-     * (indicated by AUTO_STARTED_TS_FLAG), symmetrically stops tailscaled too.
-     */
-    public static RootShell.Result disable(StageListener listener) {
         RootShell.Result init = ensureScriptsInstalled();
         if (!init.ok()) return init;
-        RootShell.Result res = RootShell.run(WirelessAdbScripts.DISABLE_SH + " --wait", 16);
-        RootShell.Result chk = RootShell.run(
-                "if [ -f " + RootShell.quote(AUTO_STARTED_TS_FLAG) + " ]; then " +
-                "  rm -f " + RootShell.quote(AUTO_STARTED_TS_FLAG) + "; echo YES; " +
-                "else echo NO; fi",
-                4
-        );
-        if (chk.ok() && "YES".equals(chk.stdout.trim())) {
-            if (listener != null) listener.onStage("关闭 Tailscale…");
-            TailscaleClient.stopDaemon();
-            return new RootShell.Result(res.exitCode,
-                    (res.stdout + "\n" + TAG_STOPPED_TAILSCALE).trim(),
-                    res.stderr);
-        }
-        return res;
+        return RootShell.run(WirelessAdbScripts.DISABLE_SH + " --wait", 16);
     }
 
     public static RootShell.Result saveConfig(AdbConfig cfg, boolean reloadIfEnabled) {

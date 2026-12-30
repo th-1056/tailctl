@@ -2115,10 +2115,8 @@ public final class MainActivity extends Activity {
                 final RootShell.Result r = enable
                         ? WirelessAdbController.enable()
                         : WirelessAdbController.disable();
-                final boolean alsoStoppedTs = !enable && r.stdout != null
-                        && r.stdout.contains(WirelessAdbController.TAG_STOPPED_TAILSCALE);
                 final WirelessAdbController.AdbStatus st = WirelessAdbController.fetchStatus();
-                final TailscaleModels.StatusSnapshot s = (needAutoStart || alsoStoppedTs)
+                final TailscaleModels.StatusSnapshot s = needAutoStart
                         ? TailscaleClient.fetchStatus()
                         : null;
                 final MagicDnsHosts.Status mdns = (s != null && s.rootAvailable)
@@ -2146,8 +2144,6 @@ public final class MainActivity extends Activity {
                             Toast.makeText(MainActivity.this,
                                     "已开启：" + st.connectEndpoint(),
                                     Toast.LENGTH_SHORT).show();
-                        } else if (alsoStoppedTs) {
-                            Toast.makeText(MainActivity.this, "已联动关闭无线 ADB 与 Tailscale", Toast.LENGTH_SHORT).show();
                         } else {
                             Toast.makeText(MainActivity.this, "已关闭并清理防火墙规则", Toast.LENGTH_SHORT).show();
                         }

@@ -124,7 +124,7 @@ public final class WirelessAdbTileService extends TileService {
                     };
                     final RootShell.Result res = targetEnable
                             ? WirelessAdbController.enable(stage)
-                            : WirelessAdbController.disable(stage);
+                            : WirelessAdbController.disable();
                     final WirelessAdbController.AdbStatus after = WirelessAdbController.fetchStatus();
                     postApplyStatus(after);
                     TailscaleTileService.requestSync(getApplicationContext());
@@ -133,8 +133,6 @@ public final class WirelessAdbTileService extends TileService {
                         postToast((targetEnable ? "开启失败：" : "关闭失败：") + (err.isEmpty() ? ("exit " + res.exitCode) : err));
                     } else if (after.enabled) {
                         postToast("Tailscale 无线 ADB 已开启 (" + after.connectEndpoint() + ")");
-                    } else if (res.stdout != null && res.stdout.contains(WirelessAdbController.TAG_STOPPED_TAILSCALE)) {
-                        postToast("已联动关闭无线 ADB 与 Tailscale");
                     } else {
                         postToast("Tailscale 无线 ADB 已关闭");
                     }
