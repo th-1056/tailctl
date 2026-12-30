@@ -239,11 +239,11 @@ public final class TailscaleClient {
     }
 
     public static RootShell.Result startDaemon() {
-        return RootShell.run(START_SH + " && sleep 2", 15);
+        return RootShell.run("rm -f '/data/adb/tailscale/run/adb_autostarted_ts' 2>/dev/null; " + START_SH + " && sleep 2", 15);
     }
 
     public static RootShell.Result stopDaemon() {
-        RootShell.Result r = RootShell.run(STOP_SH, 10);
+        RootShell.Result r = RootShell.run("rm -f '/data/adb/tailscale/run/adb_autostarted_ts' 2>/dev/null; " + STOP_SH, 10);
         MagicDnsHosts.unmountOnly();
         return r;
     }

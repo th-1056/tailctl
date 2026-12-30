@@ -19,11 +19,17 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class TailscaleTileService extends TileService {
 
+    private static volatile TailscaleTileService activeInstance;
+
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean toggling = new AtomicBoolean(false);
 
     public static void requestSync(Context context) {
+        TailscaleTileService inst = activeInstance;
+        if (inst != null && !inst.toggling.get()) {
+            inst.refreshTileAsync();
+        }
         if (context == null) return;
         try {
             TileService.requestListeningState(
@@ -37,7 +43,14 @@ public final class TailscaleTileService extends TileService {
     @Override
     public void onStartListening() {
         super.onStartListening();
+        activeInstance = this;
         refreshTileAsync();
+    }
+
+    @Override
+    public void onStopListening() {
+        if (activeInstance == this) activeInstance = null;
+        super.onStopListening();
     }
 
     @Override
@@ -173,6 +186,7 @@ public final class TailscaleTileService extends TileService {
 
     @Override
     public void onDestroy() {
+        if (activeInstance == this) activeInstance = null;
         super.onDestroy();
         executor.shutdown();
     }

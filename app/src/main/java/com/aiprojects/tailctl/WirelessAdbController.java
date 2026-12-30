@@ -1,8 +1,6 @@
 package com.aiprojects.tailctl;
 
-import android.content.ComponentName;
 import android.content.Context;
-import android.service.quicksettings.TileService;
 
 import org.json.JSONObject;
 
@@ -207,16 +205,105 @@ public final class WirelessAdbController {
         return st;
     }
 
+    public static final String AUTO_STARTED_TS_FLAG = "/data/adb/tailscale/run/adb_autostarted_ts";
+    public static final String TAG_STOPPED_TAILSCALE = "TAILCTL_ALSO_STOPPED_TS";
+
+    public interface StageListener {
+        void onStage(String text);
+    }
+
     public static RootShell.Result enable() {
+        return enable(null);
+    }
+
+    /**
+     * Enables Tailscale-only Wireless ADB. If tailscaled is stopped (or tailscale0 has no IPv4 yet),
+     * automatically starts tailscaled first and waits up to ~15 s for tailscale0 to become ready.
+     */
+    public static RootShell.Result enable(StageListener listener) {
         RootShell.Result init = ensureScriptsInstalled();
         if (!init.ok()) return init;
-        return RootShell.run(WirelessAdbScripts.ENABLE_SH + " --wait", 16);
+
+        boolean startedDaemonHere = false;
+        AdbStatus pre = fetchStatus();
+        if (!pre.tailscaleReady()) {
+            TailscaleModels.StatusSnapshot snap = TailscaleClient.fetchStatus();
+            if (!snap.rootAvailable) {
+                return new RootShell.Result(-2, "", "未获取到 Root 权限");
+            }
+            if (!snap.moduleInstalled) {
+                return new RootShell.Result(1, "", snap.modulePendingReboot
+                        ? "tailscale-daemon 模块待重启生效"
+                        : "尚未安装 tailscale-daemon 模块");
+            }
+            if (!snap.daemonRunning) {
+                if (listener != null) listener.onStage("启动 Tailscale…");
+                RootShell.Result sr = TailscaleClient.startDaemon();
+                if (sr.exitCode == -2) return sr;
+                startedDaemonHere = true;
+            } else if ("Sleeping".equalsIgnoreCase(snap.backendState)) {
+                if (listener != null) listener.onStage("唤醒 Tailscale…");
+                RootShell.run(
+                        "if [ -f '/data/adb/modules/tailscale-daemon/sleepguard.sh' ]; then " +
+                        "  sh '/data/adb/modules/tailscale-daemon/sleepguard.sh' thaw >/dev/null 2>&1; " +
+                        "else " +
+                        "  [ -w /sys/fs/cgroup/tailscale/cgroup.freeze ] && echo 0 > /sys/fs/cgroup/tailscale/cgroup.freeze 2>/dev/null; " +
+                        "  rm -f '/data/adb/tailscale/run/frozen' 2>/dev/null; " +
+                        "fi",
+                        6
+                );
+            }
+
+            if (listener != null) listener.onStage("等待 Tailscale…");
+            AdbStatus waitSt = fetchStatus();
+            for (int i = 0; i < 30 && !waitSt.tailscaleReady(); i++) {
+                try { Thread.sleep(500); } catch (InterruptedException ignored) { break; }
+                waitSt = fetchStatus();
+            }
+            if (!waitSt.tailscaleReady()) {
+                return new RootShell.Result(1, "", "已尝试启动 Tailscale，但 tailscale0 尚未拿到 IP，请打开 TailCtl 检查网络或登录状态");
+            }
+
+            TailscaleModels.StatusSnapshot afterTs = TailscaleClient.fetchStatus();
+            if ("Running".equalsIgnoreCase(afterTs.backendState)) {
+                MagicDnsHosts.syncAndFetchStatus(afterTs.daemonRunning, afterTs.backendState);
+            }
+        }
+
+        if (listener != null) listener.onStage("开启 ADB…");
+        RootShell.Result res = RootShell.run(WirelessAdbScripts.ENABLE_SH + " --wait", 16);
+        if (res.ok() && startedDaemonHere) {
+            RootShell.run("mkdir -p /data/adb/tailscale/run && echo 1 > " + RootShell.quote(AUTO_STARTED_TS_FLAG), 4);
+        }
+        return res;
     }
 
     public static RootShell.Result disable() {
+        return disable(null);
+    }
+
+    /**
+     * Disables Wireless ADB. If tailscaled was auto-started by enabling Wireless ADB earlier
+     * (indicated by AUTO_STARTED_TS_FLAG), symmetrically stops tailscaled too.
+     */
+    public static RootShell.Result disable(StageListener listener) {
         RootShell.Result init = ensureScriptsInstalled();
         if (!init.ok()) return init;
-        return RootShell.run(WirelessAdbScripts.DISABLE_SH + " --wait", 16);
+        RootShell.Result res = RootShell.run(WirelessAdbScripts.DISABLE_SH + " --wait", 16);
+        RootShell.Result chk = RootShell.run(
+                "if [ -f " + RootShell.quote(AUTO_STARTED_TS_FLAG) + " ]; then " +
+                "  rm -f " + RootShell.quote(AUTO_STARTED_TS_FLAG) + "; echo YES; " +
+                "else echo NO; fi",
+                4
+        );
+        if (chk.ok() && "YES".equals(chk.stdout.trim())) {
+            if (listener != null) listener.onStage("关闭 Tailscale…");
+            TailscaleClient.stopDaemon();
+            return new RootShell.Result(res.exitCode,
+                    (res.stdout + "\n" + TAG_STOPPED_TAILSCALE).trim(),
+                    res.stderr);
+        }
+        return res;
     }
 
     public static RootShell.Result saveConfig(AdbConfig cfg, boolean reloadIfEnabled) {
@@ -373,14 +460,7 @@ public final class WirelessAdbController {
     }
 
     public static void requestTileSync(Context context) {
-        if (context == null) return;
-        try {
-            TileService.requestListeningState(
-                    context.getApplicationContext(),
-                    new ComponentName(context.getApplicationContext(), WirelessAdbTileService.class)
-            );
-        } catch (Throwable ignored) {
-        }
+        WirelessAdbTileService.requestSync(context);
     }
 
     private static String normalizeCidrList(String raw, boolean isV6) {

@@ -1,5 +1,7 @@
 package com.aiprojects.tailctl;
 
+import android.content.ComponentName;
+import android.content.Context;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -16,14 +18,38 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class WirelessAdbTileService extends TileService {
 
+    private static volatile WirelessAdbTileService activeInstance;
+
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean toggling = new AtomicBoolean(false);
 
+    public static void requestSync(Context context) {
+        WirelessAdbTileService inst = activeInstance;
+        if (inst != null && !inst.toggling.get()) {
+            inst.refreshTileAsync();
+        }
+        if (context == null) return;
+        try {
+            TileService.requestListeningState(
+                    context.getApplicationContext(),
+                    new ComponentName(context.getApplicationContext(), WirelessAdbTileService.class)
+            );
+        } catch (Throwable ignored) {
+        }
+    }
+
     @Override
     public void onStartListening() {
         super.onStartListening();
+        activeInstance = this;
         refreshTileAsync();
+    }
+
+    @Override
+    public void onStopListening() {
+        if (activeInstance == this) activeInstance = null;
+        super.onStopListening();
     }
 
     @Override
@@ -82,16 +108,33 @@ public final class WirelessAdbTileService extends TileService {
                         return;
                     }
                     final boolean targetEnable = !cur.enabled;
+                    WirelessAdbController.StageListener stage = new WirelessAdbController.StageListener() {
+                        @Override
+                        public void onStage(final String text) {
+                            mainHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    setTileTransitioning(text);
+                                }
+                            });
+                            if ("开启 ADB…".equals(text)) {
+                                TailscaleTileService.requestSync(getApplicationContext());
+                            }
+                        }
+                    };
                     final RootShell.Result res = targetEnable
-                            ? WirelessAdbController.enable()
-                            : WirelessAdbController.disable();
+                            ? WirelessAdbController.enable(stage)
+                            : WirelessAdbController.disable(stage);
                     final WirelessAdbController.AdbStatus after = WirelessAdbController.fetchStatus();
                     postApplyStatus(after);
+                    TailscaleTileService.requestSync(getApplicationContext());
                     if (!res.ok()) {
                         String err = res.combined();
                         postToast((targetEnable ? "开启失败：" : "关闭失败：") + (err.isEmpty() ? ("exit " + res.exitCode) : err));
                     } else if (after.enabled) {
                         postToast("Tailscale 无线 ADB 已开启 (" + after.connectEndpoint() + ")");
+                    } else if (res.stdout != null && res.stdout.contains(WirelessAdbController.TAG_STOPPED_TAILSCALE)) {
+                        postToast("已联动关闭无线 ADB 与 Tailscale");
                     } else {
                         postToast("Tailscale 无线 ADB 已关闭");
                     }
@@ -155,7 +198,7 @@ public final class WirelessAdbTileService extends TileService {
             setSubtitleCompat(tile, sub);
         } else if (!st.tailscaleReady()) {
             tile.setState(Tile.STATE_INACTIVE);
-            setSubtitleCompat(tile, "Tailscale 未就绪");
+            setSubtitleCompat(tile, "点按联动开启");
         } else {
             tile.setState(Tile.STATE_INACTIVE);
             setSubtitleCompat(tile, "已关闭");
@@ -171,6 +214,7 @@ public final class WirelessAdbTileService extends TileService {
 
     @Override
     public void onDestroy() {
+        if (activeInstance == this) activeInstance = null;
         super.onDestroy();
         executor.shutdownNow();
     }
